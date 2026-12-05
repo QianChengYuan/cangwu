@@ -1,0 +1,31 @@
+# 构建产物
+target/
+native/build/
+native/lib/
+# 原生层归档与目标文件（由 build.cj 的 pre-build 钩子按平台重新生成）
+native/cffi/
+native/cffi-linux/
+build/
+build-script-cache/
+*.obj
+*.o
+*.a
+*.lib
+*.dll
+*.exe
+*.pdb
+# 原生层构建标记（libcw.a 由 pre-build 钩子按平台生成）
+native/cffi/.built-*
+# 本地验证产物（截图/日志/临时工具二进制）
+tmp_linux/
+*.ppm
+# 编辑器/临时
+.vs/
+.vscode/
+.DS_Store
+*.tmp
+# 脚手架验证临时目录（可在本地删除）
+tmp_app_test/
+tmp_app_test2/
+# 打包验证临时目录
+tmp_pkg_check*/
