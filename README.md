@@ -1,0 +1,139 @@
+# 苍梧（Cangwu）
+
+基于仓颉（Cangjie）的声明式 GUI 框架（MVP 阶段）：**Win32** 与 **Linux/X11** 双平台，
+光栅渲染内置 CPU 后端（可选 Skia），Windows 侧另有可选 UIA 无障碍桥。
+
+- 声明式 UI：`Column/Row/Text/Button/TextInput/Checkbox/Slider`
+- 双后端：内置 CPU 光栅（无外部依赖）、可选 Skia（`cw_skia.dll`，仅 Windows MVP）
+- 无障碍：可选 UIA 桥（`cw_uia.dll`，仅 Windows），支持按钮 Invoke / 复选框 Toggle
+- 单窗口、模态视图、DPI 感知、中文输入法（XIM/预编辑）
+- 平台层统一走 C ABI（`native/include/cw/abi.h`），仓颉侧与平台解耦
+
+## 平台与依赖
+
+| 项 | Windows | Linux |
+|---|---|---|
+| 仓颉 SDK | 1.2.0（`cjc`/`cjpm` 在 PATH） | 1.2.0（`cjc`/`cjpm` 在 PATH） |
+| 平台 | Windows x86_64 | Linux x86_64（X11；WSLg 可直跑） |
+| C 工具链 | MinGW-w64 `gcc`（推荐，自动探测 `C:\msys64\ucrt64\bin\gcc.exe`）或 `clang`+`llvm-ar` | `gcc`/`cc`/`clang` + `ar` |
+| 系统库 | 无（`gdi32`/`imm32` 随系统） | `libx11-dev`、`libfreetype-dev`（`sudo apt install libx11-dev libfreetype-dev`） |
+| 字体 | 系统自带 | Fontconfig 目录下的任意 TTF/TTC；缺中文时可装 `fonts-wqy-microhei` |
+
+首次 `cjpm build` 会由 `build.cj` 的 `pre-build` 钩子自动把当前平台的 `native/src/**/*.c` 编译成 `native/cffi/libcw.a`（发布包只带 C 源码）。之后再次构建会跳过；改了 C 代码删掉 `native/cffi/libcw.a` 与 `native/cffi/.built-*` 再构建即可。两个平台产物文件同名，切换平台时钩子会自动清掉对方的库、标记与目标文件，并在打包后用 `ar t` 校验成员只含本平台对象。
+
+cjpm 会为参与构建的每个包执行它的 `build.cj`（工作目录是该包目录），所以从 `examples/**` 直接 `cjpm build` 也会触发根包的钩子，不必先回仓库根构建。构建脚本的 stdout 不进控制台，被重定向到 `<包>/build-script-cache/release/<包>/bin/script-log`——排查「钩子到底跑没跑」要读这个日志。
+
+若链接报 `ld.lld: error: unknown file type: cw_x11.o`（或反过来在 Linux 上遇到 win32 对象），说明 `native/cffi` 里混着另一平台产物：删空 `native/cffi`（保留 `.gitkeep`）再 `cjpm build` 即可。
+
+## 快速开始
+
+### Linux
+
+```bash
+sudo apt install libx11-dev libfreetype-dev   # 首次
+scripts/build.sh                              # 库 + examples/counter
+cd examples/counter && ./target/release/bin/main
+```
+
+`build.sh` 会自动探测 `CANGJIE_HOME`（缺省 `~/cangjie/*/cangjie`），可用 `--lib-only`、`--example NAME` 调整目标。WSLg 下无需额外配置，`DISPLAY` 默认为 `:0`；纯服务器环境需自备 X（如 `Xvfb`）。WSLg 没有窗口标题栏，关闭窗口用 `Ctrl+Q`（或 `Ctrl+W`）；有标题栏的桌面直接用关闭按钮。
+
+### Windows
+
+```powershell
+cjpm build
+.\target\release\bin\main.exe
+```
+
+作为库使用：
+
+```toml
+[dependencies]
+cangwu = { path = "<本仓库>" }
+```
+
+## 示例
+
+| 示例 | 内容 |
+|---|---|
+| `examples/counter` | 按钮计数 + 输入框 + 复选框 + 滑块 + 模态视图 |
+| `examples/hello_counter` | 最小可运行入口（库化验证） |
+
+```bash
+cd examples/counter && cjpm build && ./target/release/bin/main
+```
+
+## 输入法与文本输入
+
+- **默认不需要预输入**：中文等组合输入由输入法自己弹候选窗，上屏结果经 `TEXT` 事件交给界面，库使用者什么都不用做。
+  Linux/X11 下默认用 `XIMPreeditNothing`（不占用预编辑回调），Win32 下由系统输入法窗口负责。
+- 需要「输入框内联显示候选串」时再显式开启（Linux/X11 支持，Win32 只是接受调用不变行为）：
+
+```cangjie
+app.setImePreedit(true)    // 开启：平台层用 IME_PREEDIT 事件上报预编辑串，输入框内联绘制
+app.setImePreedit(false)   // 关闭：恢复默认行为
+```
+
+  也可以在启动进程前设 `CW_IME_PREEDIT=1` 作为初始值。
+- 输入框内容超出 3 行时，滚轮向前/向后翻，光标与本行文字只在框内可见区域内绘制，不会画到框外；光标被滚出视野时自动隐藏。
+
+## 可选组件（Windows）
+
+| 组件 | 作用 | 获取 |
+|---|---|---|
+| `cw_skia.dll` | Skia 光栅后端（`CW_BACKEND=skia`）| `scripts\build.ps1` 构建后复制 |
+| `cw_uia.dll` | UIA 无障碍桥（名称/角色/Invoke/Toggle）| 需要 MSVC + Windows SDK，`build.ps1` 自动尝试 |
+
+DLL 缺失时框架自动回退 CPU 后端 / 无无障碍（Linux 侧 UIA 符号为空实现），不影响运行。
+
+## 构建与验证脚本
+
+| 脚本 | 用途 |
+|---|---|
+| `scripts\build.ps1` | Windows 开发构建：clang 编 C → `libcw.a` → `cjpm build` → 复制可选 DLL |
+| `scripts\smoke.ps1` | Windows 冒烟回归（默认跳过，`-Backend cpu\|skia\|both` 启用）|
+| `scripts/build.sh` | Linux 开发构建：检查依赖 → `cjpm build` → 构建示例 |
+| `scripts/smoke.sh` | Linux 冒烟回归：C 级 ABI 自检 + 应用级首帧抓像素 + `WM_DELETE_WINDOW`/`Ctrl+Q` 两条退出路径（`--no-build` 复用产物）|
+| `scripts\new-app.ps1 -Name MyApp` | 从 `templates\app` 生成新工程 |
+| `scripts\bench.ps1` | 冷启动 / 内存基准 |
+
+Linux 冒烟脚本会把截图与日志写到 `tmp_linux/`（已 gitignore），失败时打印应用日志。
+
+### 平台层验证工具（Linux）
+
+`native/src/test/` 下有三个小工具，在没有 `xdotool`/`xwd` 的 WSLg 环境里校验平台层：
+
+```bash
+gcc -O2 -o tmp_linux/xcap  native/src/test/x11_capture.c -lX11
+gcc -O2 -o tmp_linux/xsend native/src/test/x11_input.c   -lX11
+./tmp_linux/xcap  cangwu tmp_linux/shot.ppm    # 按 WM_CLASS 抓窗口像素
+python3 scripts/ppm2png.py tmp_linux/shot.ppm tmp_linux/shot.png
+./tmp_linux/xsend cangwu demo                  # 点击「点我 +1」并键入 ab
+./tmp_linux/xsend cangwu resize                # 改窗口尺寸（验证整帧重绘）
+./tmp_linux/xsend cangwu close                 # 模拟 WM 关闭按钮（WM_DELETE_WINDOW）
+./tmp_linux/xsend cangwu ctrlq                 # 纯键盘退出（等价 Ctrl+Q，WSLg 场景）
+```
+
+`frame_test_x11.c` 是不经过仓颉、直接链 `libcw.a` 的 ABI 自检（27 项断言：ABI 版本、单实例 BUSY、帧槽格式/步长、fill/text/measure、剪贴板、post_cmd、run 返回值、销毁后 CLOSED 等）：
+
+```bash
+gcc -O2 -Wall -I native/include -o tmp_linux/frame_test native/src/test/frame_test_x11.c \
+  -L native/cffi -lcw -lX11 -lfreetype -lpthread -lm
+./tmp_linux/frame_test        # 末行 frame_test_x11 PASSED，退出码 0
+```
+
+## 已知限制
+
+- Linux 侧只适配 X11：Wayland 后端、XI2 多指手势、`Xft.dpi` 之外的按屏 DPI 尚未做
+- Linux 侧无无障碍桥（UIA 为空实现），无 Skia 后端
+- Linux 剪贴板读取在 owner 无响应时 800 ms 后静默降级（返回 `CW_ERR_TIMEOUT`）
+- Linux XIM 预编辑按 `XIMPreeditCallbacks` 回调上报，但尚未用真实中文输入法手工验证
+- 单窗口模型；多窗口需 ABI 数组化（未做）
+- 无鼠标捕获：拖拽窗口外松开会一直保持按下态
+- 无障碍只覆盖按钮 Invoke / 复选框 Toggle
+- Skia 后端每帧整帧重绘（不支持脏区）
+
+设计文档：[docs/cangwu-design.md](docs/cangwu-design.md)
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
