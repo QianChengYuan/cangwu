@@ -1,0 +1,366 @@
+package cangwu.core
+
+import std.collection.*
+import cangwu.ffi.measureTextC
+
+/*
+ * cangwu.core —— 无平台依赖的纯逻辑层（设计文档 §2.1）
+ * 依赖约束：只依赖标准库与 cangwu.ffi（后者仅用于文本度量与事件 struct 镜像）。
+ */
+
+public class WindowSpec {
+    public let title: String
+    public let width: Float64
+    public let height: Float64
+    public let resizable: Bool
+
+    public init(title!: String = "", width!: Float64 = 800.0,
+                height!: Float64 = 600.0, resizable!: Bool = true) {
+        this.title = title
+        this.width = width
+        this.height = height
+        this.resizable = resizable
+    }
+}
+
+/*
+ * 事件种类（设计文档 §4：ADT + 模式匹配建模事件）。
+ * 与 native/include/cw/abi.h 的 CW_EV_* 数值一一对应；fromRaw 是 ABI→ADT 的唯一转换点。
+ */
+public enum EventKind {
+    | WindowClose
+    | WindowResize
+    | PointerButton
+    | PointerButtonUp
+    | PointerMove
+    | PointerWheel
+    | Key
+    | KeyUp
+    | Text
+    | ImePreedit
+    | Redraw
+    | Quit
+    | Unknown(UInt32)
+
+    public static func fromRaw(raw: UInt32): EventKind {
+        match (raw) {
+            case 1 => WindowClose
+            case 2 => WindowResize
+            case 10 => PointerMove
+            case 11 => PointerButton
+            case 12 => PointerWheel
+            case 13 => PointerButtonUp
+            case 20 => Key
+            case 22 => ImePreedit
+            case 21 => Text
+            case 23 => KeyUp
+            case 24 => Redraw
+            case 99 => Quit
+            case _ => Unknown(raw)
+        }
+    }
+}
+
+/* 状态单元：MVP 只提供经显式 update 的容器，订阅/失效留到 Phase 2（§3.3） */
+public class State<T> {
+    private var current: T
+
+    public init(initial: T) {
+        this.current = initial
+    }
+
+    public prop value: T {
+        get() {
+            return current
+        }
+    }
+
+    public func update(f: (T) -> T): Unit {
+        current = f(current)
+    }
+}
+
+/* 指针按钮（与 CW_BTN_* 位对应；Other 兜底未知按钮，保证前向兼容） */
+public enum PointerButton {
+    | Left
+    | Right
+    | Middle
+    | Other(UInt32)
+
+    public static func fromFlags(flags: UInt32): PointerButton {
+        match (flags) {
+            case 1 => Left
+            case 2 => Middle
+            case 4 => Right
+            case _ => Other(flags)
+        }
+    }
+}
+
+/* 一次指针事件：坐标为逻辑像素（DIP），由 C 层按 DPI 换算后写入 fx/fy */
+public struct PointerEvent {
+    public let x: Float32
+    public let y: Float32
+    public let button: PointerButton
+
+    public init(x!: Float32, y!: Float32, button!: PointerButton) {
+        this.x = x
+        this.y = y
+        this.button = button
+    }
+}
+
+/* 一次键盘事件：vk 是平台虚拟键码（MVP 透传 Win32 VK），modifiers 位与 CW_MOD_* 对应 */
+public struct KeyEvent {
+    public let vk: Int32
+    public let modifiers: UInt32
+    public let down: Bool
+
+    public init(vk!: Int32, modifiers!: UInt32, down!: Bool) {
+        this.vk = vk
+        this.modifiers = modifiers
+        this.down = down
+    }
+
+    public func ctrl(): Bool {
+        return (this.modifiers & 0x2) != 0
+    }
+
+    public func shift(): Bool {
+        return (this.modifiers & 0x1) != 0
+    }
+
+    public func alt(): Bool {
+        return (this.modifiers & 0x4) != 0
+    }
+}
+
+/* ---- 元素树与布局（Phase 1：手写 builder；宏 DSL 见设计文档 §4.3） ----
+ *
+ * Element 是 ADT：组件种类用构造器表达，模式匹配做布局/命中/绘制分支；
+ * 这是 §4.1「用 ADT + 模式匹配建模组件树」的最小落地。
+ */
+public enum Element {
+    | Column(Array<Element>)
+    | Row(Array<Element>)
+    | Text(String)
+    | TextInput(String)
+    | Button(String, () -> Unit)
+    | Spacer(Float32)
+    | Checkbox(String, Bool, (Bool) -> Unit)
+    | Slider(String, Float64, (Float64) -> Unit)
+}
+
+public func column(children: Array<Element>): Element {
+    return Element.Column(children)
+}
+
+public func row(children: Array<Element>): Element {
+    return Element.Row(children)
+}
+
+public func text(s: String): Element {
+    return Element.Text(s)
+}
+
+public func button(label: String, onClick: () -> Unit): Element {
+    return Element.Button(label, onClick)
+}
+
+public func textInput(value: String): Element {
+    return Element.TextInput(value)
+}
+
+public func spacer(h: Float32): Element {
+    return Element.Spacer(h)
+}
+
+public func checkbox(label: String, checked: Bool, onChange: (Bool) -> Unit): Element {
+    return Element.Checkbox(label, checked, onChange)
+}
+
+public func slider(label: String, ratio: Float64, onChange: (Float64) -> Unit): Element {
+    return Element.Slider(label, ratio, onChange)
+}
+
+/* 布局节点：渲染/命中测试共享（坐标与尺寸均为 DIP） */
+public class LayoutNode {
+    public var x: Int32 = 0
+    public var y: Int32 = 0
+    public var width: Int32 = 0
+    public var height: Int32 = 0
+    public var label: String = ""
+    public var kind: Int32 = 0          /* 0 文本 / 1 按钮 / 2 容器 */
+    public var onClick: Option<() -> Unit> = None
+}
+
+/* 当前 DPI 缩放；由 ui 在创建/收到 DPI 变化时写入，用于把 DIP 字号换算成物理像素度量。 */
+public var gMeasureScale: Float32 = 1.0
+
+/* 优先用 C 侧 GDI 实测宽度；失败时退回估算（ASCII 0.55em、其他 1.0em）。 */
+public func measureText(s: String, px: Float64): Float64 {
+    if (gMeasureScale > 0.01 && !s.isEmpty()) {
+        let pxPhys = Int32(px * Float64(gMeasureScale) + 0.5)
+        let w = measureTextC(s, pxPhys)
+        if (w > 0) {
+            return Float64(w) / Float64(gMeasureScale)
+        }
+    }
+    var w: Float64 = 0.0
+    for (r in s.runes()) {
+        let cp = UInt32(r)
+        if (cp < 0x80) {
+            w += px * 0.55
+        } else {
+            w += px
+        }
+    }
+    return w
+}
+
+public func textWidth(s: String, px: Float64): Float64 {
+    return measureText(s, px)
+}
+
+public func textHeight(px: Float64): Float64 {
+    return px * 1.3
+}
+
+public func measure(el: Element, availW: Float64): (Float64, Float64) {
+    match (el) {
+        case Text(s) =>
+            let w = textWidth(s, 16.0)
+            return (if (w > availW) { availW } else { w }, textHeight(16.0))
+        case Button(label, _) =>
+            let w = textWidth(label, 16.0) + 48.0
+            let h = textHeight(16.0) + 20.0
+            return (if (w > availW) { availW } else { w }, h)
+        case TextInput(value) =>
+            let w = if (280.0 > availW) { availW } else { 280.0 }
+            return (w, textHeight(16.0) * 3.0 + 12.0)
+        case Spacer(h) => return (0.0, Float64(h))
+        case Checkbox(label, _, _) => let th = textHeight(16.0)
+            return (32.0 + textWidth(label, 16.0), if (th > 20.0) { th } else { 20.0 })
+        case Slider(label, _, _) =>
+            return (240.0 + textWidth(label, 16.0), 36.0)
+        case Column(children) =>
+            var w: Float64 = 0.0
+            var h: Float64 = 0.0
+            var first = true
+            for (c in children) {
+                let (cw, ch) = measure(c, availW)
+                if (cw > w) { w = cw }
+                h = h + ch
+                if (!first) { h = h + 16.0 }
+                first = false
+            }
+            return (w, h)
+        case Row(children) =>
+            var w: Float64 = 0.0
+            var h: Float64 = 0.0
+            for (c in children) {
+                let (cw, ch) = measure(c, availW)
+                w = w + cw + 12.0
+                if (ch > h) { h = ch }
+            }
+            return (w, h)
+    }
+}
+
+/* 递归布局：把整棵树拍平成节点数组（绘制与命中都用它） */
+public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: ArrayList<LayoutNode>): Unit {
+    match (el) {
+        case Text(s) =>
+            let w = textWidth(s, 16.0)
+            let h = textHeight(16.0)
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(w + 0.5)
+            n.height = Int32(h + 0.5)
+            n.label = s
+            n.kind = 0
+            out.add(n)
+        case TextInput(value) =>
+            let th = textHeight(16.0)
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(280.0 + 0.5)
+            n.height = Int32(th * 3.0 + 12.0 + 0.5)
+            n.label = value
+            n.kind = 3
+            out.add(n)
+        case Button(label, onClick) =>
+            let w = textWidth(label, 16.0) + 48.0
+            let h = textHeight(16.0) + 20.0
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(w + 0.5)
+            n.height = Int32(h + 0.5)
+            n.label = label
+            n.kind = 1
+            n.onClick = Some(onClick)
+            out.add(n)
+        case Slider(label, _, _) =>
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = 240
+            n.height = 36
+            n.label = label
+            n.kind = 5
+            out.add(n)
+        case Checkbox(label, _, _) =>
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(10.0 + textWidth(label, 16.0) + 0.5)
+            n.height = 20
+            n.label = label
+            n.kind = 4
+            out.add(n)
+        case Spacer(h) =>
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = 0
+            n.height = Int32(Float64(h) + 0.5)
+            n.kind = 2
+            out.add(n)
+        case Column(children) =>
+            var cy = y
+            var first = true
+            for (c in children) {
+                if (!first) { cy = cy + 16 }
+                first = false
+                layoutTree(c, x, cy, availW, out)
+                let (_, ch) = measure(c, availW)
+                cy = cy + Int32(ch + 0.5)
+            }
+        case Row(children) =>
+            var cx = x
+            for (c in children) {
+                layoutTree(c, cx, y, availW, out)
+                let (cw, _) = measure(c, availW)
+                cx = cx + Int32(cw + 0.5) + 12
+            }
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

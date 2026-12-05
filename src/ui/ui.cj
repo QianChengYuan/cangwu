@@ -1,0 +1,1187 @@
+package cangwu.ui
+
+import cangwu.core.*
+import cangwu.ffi.*
+import std.collection.*
+import std.collection.concurrent.*
+import std.env.getVariable
+import std.sync.*
+
+/*
+ * cangwu.ui —— 组件层（Phase 1：Element 树 + 手写 builder + 布局 + 命中测试）
+ *
+ * 线程模型（§3.1 的第一步）：
+ *   - C UI 线程只做事件回调与状态更新，不执行光栅；
+ *   - 渲染请求经 LinkedBlockingQueue 交给 spawn 出来的语言线程；
+ *   - 渲染线程取帧槽 → 画 → submit，C UI 线程只负责 present。
+ */
+class InputLine {
+    let start: Int32
+    let text: String
+    let width: Float64
+
+    init(start: Int32, text: String, width: Float64) {
+        this.start = start
+        this.text = text
+        this.width = width
+    }
+}
+
+class RenderJob {
+    let w: Int32
+    let h: Int32
+    let s: Float32
+    let exit: Bool
+
+    init(w: Int32, h: Int32, s: Float32, exit: Bool) {
+        this.w = w
+        this.h = h
+        this.s = s
+        this.exit = exit
+    }
+}
+
+public class App {
+    private let token: UInt64
+    private let closed = AtomicBool(false)
+    private let runLock = Mutex()
+    private var ran: Bool = false
+    private var exitCode: Int32 = 0
+    private var counter: Int64 = 0
+    private var checked: Bool = false
+    private var ratio: Float64 = 0.35
+    private var layoutCache = ArrayList<LayoutNode>()
+    private var layoutW: Int32 = -1
+    private var layoutS: Float32 = -1.0
+    private let dirty = AtomicBool(true)
+    private var fullDirty: Bool = true
+    private var dX: Int32 = -1
+    private var dY: Int32 = 0
+    private var dW: Int32 = 0
+    private var dH: Int32 = 0
+    private var typed: ArrayList<String> = ArrayList<String>()
+    private var preedit: ArrayList<String> = ArrayList<String>()
+    /** 输入法内联预编辑开关（默认关闭，见 setImePreedit） */
+    private var preeditEnabled: Bool = false
+    private var caret: Int32 = 0
+    private var scrollLine: Int32 = 0
+    /** 模态视图是否打开（MVP 用全窗口模态页模拟对话框） */
+    private var modalOpen: Bool = false
+    private var anchor: Int32 = 0
+
+    /* 渲染线程与尺寸快照（C UI 线程写、渲染线程读，统一在 sizeLock 下） */
+    private let renderQ = LinkedBlockingQueue<RenderJob>(4)
+    private let sizeLock = Mutex()
+    private var renderW: Int32 = 0
+    private var renderH: Int32 = 0
+    private var renderScale: Float32 = 1.0
+    private let rendererDone = AtomicBool(false)
+    private var renderer: Option<Future<Unit>> = None
+
+    private var pressedX: Float32 = -1.0
+    private var pressedY: Float32 = -1.0
+    private var pressedIdx: Int32 = -1
+    private var focusIdx: Int32 = -1   /* 键盘焦点：Tab 在按钮间循环，Enter 触发 */
+
+    public init(spec: WindowSpec) {
+        this.token = createApp(spec.title,
+            Int32(spec.width + 0.5), Int32(spec.height + 0.5),
+            resizable: spec.resizable)
+        registerHandler(this.token, { e => this.onNativeEvent(e) })
+        /* 平台层默认用 CW_IME_PREEDIT=1 决定是否内联预编辑，这里同步一次，
+         * 免得「平台开了、界面层却把预编辑事件丢掉」 */
+        let envPre = getVariable("CW_IME_PREEDIT")
+        this.preeditEnabled = match (envPre) {
+            case Some(v) => v == "1"
+            case None => false
+        }
+        this.renderer = Some(spawn { this.renderLoop() })
+        // C 建窗时已投递过 resize，但那时 handler 尚未注册；主动投递一次 Redraw 补首帧
+        postRedraw(this.token)
+    }
+
+    private func typedText(): String {
+        var s = ""
+        for (t in this.typed) {
+            s = s + t
+        }
+        return s
+    }
+
+    private func preeditText(): String {
+        var s = ""
+        for (t in this.preedit) {
+            s = s + t
+        }
+        return s
+    }
+
+    private func codepointToString(cp: Int32): String {
+        if (cp < 0 || cp > 0x10FFFF) {
+            return "?"
+        }
+        return String(Rune(cp))
+    }
+
+    /* 视图函数：由状态派生元素树（§3.3 单向数据流） */
+    private func view(): Element {
+        if (this.modalOpen) {
+            return column([
+                text("示例对话框"),
+                spacer(8.0),
+                text("这是 MVP 的模态视图（全窗口）。按 Esc 或点下方按钮关闭。"),
+                spacer(16.0),
+                button("确定", { => this.closeModal() })
+            ])
+        }
+        return column([
+            text("苍梧 Hello Counter"),
+            spacer(12.0),
+            text("已点击 ${this.counter} 次"),
+            spacer(12.0),
+            textInput(this.typedText()),
+            spacer(12.0),
+            button("点我 +1", { => this.onCountClick() }),
+            spacer(12.0),
+            button("打开对话框", { => this.openModal() }),
+            spacer(12.0),
+            checkbox("启用示例开关", this.checked, { v => this.onCheckChange(v) }),
+            spacer(12.0),
+            slider("音量", this.ratio, { v => this.onSlide(v) })
+        ])
+    }
+
+    private func updateSliderDrag(x: Float32, y: Float32): Unit {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        if (Int64(this.pressedIdx) >= nodes.size) { return }
+        let node = nodes[Int64(this.pressedIdx)]
+        if (node.kind != 5) { return }
+        let wt: Float64 = if (node.width <= 0) { 1.0 } else { Float64(node.width) }
+        var v: Float64 = (Float64(x) - Float64(node.x) - 6.0) / (wt - 12.0)
+        if (v < 0.0) { v = 0.0 }
+        if (v > 1.0) { v = 1.0 }
+        this.onSlide(v)
+        this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
+    }
+
+    private func onSlide(v: Float64): Unit {
+        this.ratio = v
+        println("[slider] value=${v}")
+    }
+
+    private func onCheckChange(v: Bool): Unit {
+        this.checked = v
+        println("[checkbox] checked=${v}")
+    }
+
+    /** 打开模态视图。 */
+    public func openModal(): Unit {
+        this.modalOpen = true
+        this.requestRedraw()
+    }
+
+    /** 关闭模态视图。 */
+    public func closeModal(): Unit {
+        this.modalOpen = false
+        this.requestRedraw()
+    }
+
+    private func onCountClick(): Unit {
+        this.counter++
+        println("[counter] now ${this.counter}")
+        this.requestRedrawRect(24.0, 80.0, 700.0, 40.0)
+    }
+
+    private func onNativeEvent(e: CwEvent): Unit {
+        match (EventKind.fromRaw(e.kind)) {
+            case WindowClose => this.closed.store(true)
+            case WindowResize => this.onResize(e)
+            case PointerButton =>
+                let (x, y) = (e.fx, e.fy)
+                this.pressedX = x
+                this.pressedY = y
+                this.pressedIdx = this.hitTest(x, y)
+                if (this.pressedIdx >= 0) {
+                    let nodes = ArrayList<LayoutNode>()
+                    this.sizeLock.lock()
+                    let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+                    layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5)) {
+                        let node = nodes[Int64(this.pressedIdx)]
+                        this.focusIdx = this.focusableIndex(nodes, this.pressedIdx)
+                        println("[focus] input #${this.focusIdx}")
+                        if (node.kind == 3) {
+                            this.setCaretAt(node.x, node.y, x, y)
+                        }
+                        this.requestRedraw()
+                    }
+                }
+                println("[pointer] down at (${x}, ${y}) hit=${this.pressedIdx}")
+            case PointerButtonUp =>
+                let idx = this.hitTest(e.fx, e.fy)
+                println("[pointer] up at (${e.fx}, ${e.fy}) hit=${idx}")
+                if (idx >= 0 && idx == this.pressedIdx) {
+                    this.dispatchClick(idx)
+                }
+                this.pressedIdx = -1
+            case PointerMove =>
+                if (this.pressedIdx >= 0) {
+                    this.updateSliderDrag(e.fx, e.fy)
+                } else if (e.flags != 0) {
+                    println("[drag] (${e.fx}, ${e.fy}) btn=${e.flags}")
+                }
+                case PointerWheel =>
+                    let widx = this.hitTest(e.fx, e.fy)
+                    var scrolled = false
+                    if (widx >= 0) {
+                        let nodes2 = ArrayList<LayoutNode>()
+                        this.sizeLock.lock()
+                        let (w2, s2) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+                        layoutTree(this.view(), 24, 24, Float64(w2) / Float64(s2), nodes2)
+                        if (Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 3) {
+                            let lines = this.inputLines(264.0)
+                            let maxS: Int32 = if (lines.size > Int64(3)) { Int32(lines.size) - 3 } else { Int32(0) }
+                            /* 滚轮向下（delta<0）看后面的行，向上看前面的行 */
+                            this.scrollLine = this.scrollLine + (if (e.c > 0) { -1 } else { 1 })
+                            if (this.scrollLine < 0) { this.scrollLine = 0 }
+                            if (this.scrollLine > maxS) { this.scrollLine = maxS }
+                            this.requestRedraw()
+                            scrolled = true
+                        }
+                    }
+                    if (!scrolled) { println("[wheel] delta=${e.c} at (${e.fx}, ${e.fy})") }
+            case Key => this.reportKey(true, e)
+            case KeyUp => this.reportKey(false, e)
+            case Text =>
+                println("[text] codepoint=${e.a}")
+                if (this.focusIsInput()) {
+                    if (e.a == 8) {
+                        this.deleteBackward()
+                    } else if (e.a >= 32) {
+                        this.insertText(codepointToString(e.a))
+                    }
+                    this.preedit.clear()
+                    println("[input] len=${this.typed.size} caret=${this.caret} text=${this.typedText()}")
+                    this.requestRedraw()
+                }
+            case ImePreedit =>
+                /* 只有显式开启内联预编辑时才消费预编辑串；默认关闭（中文直接上屏） */
+                if (this.preeditEnabled && this.focusIsInput()) {
+                    if (e.a == -1) {
+                        this.preedit.clear()
+                    } else if (e.a >= 32) {
+                        this.preedit.add(codepointToString(e.a))
+                    }
+                    this.requestRedraw()
+                }
+            case Redraw => this.requestRender()
+            case _ => ()
+        }
+    }
+
+    private func reportKey(down: Bool, e: CwEvent): Unit {
+        if (down) {
+            this.handleShortcut(Int32(e.a), e.flags)
+        }
+        let ke = KeyEvent(vk: e.a, modifiers: e.flags, down: down)
+        var mods = ""
+        if (ke.shift()) { mods = mods + "shift " }
+        if (ke.ctrl()) { mods = mods + "ctrl " }
+        if (ke.alt()) { mods = mods + "alt " }
+        let phase = if (down) { "down" } else { "up" }
+        println("[key] ${phase} vk=${ke.vk} mods=${mods}")
+    }
+
+    /* 键盘焦点与快捷键：输入框获得焦点时方向键移动光标/选择，否则方向键调滑块 */
+    private func handleShortcut(vk: Int32, flags: UInt32): Unit {
+        let shift = (flags & 0x1) != 0
+        let ctrl = (flags & 0x2) != 0
+        /* Ctrl+Q / Ctrl+W：必须有纯键盘的退出路径。
+         * WSLg 等无窗口管理器的 X 会话没有标题栏关闭按钮，只能靠快捷键关窗口；
+         * Win32 侧行为不变（有标题栏时仍可点关闭）。 */
+        if (ctrl && (vk == 81 || vk == 87)) {
+            this.close()
+            return
+        }
+        if (this.focusIsInput()) {
+            if (vk == 13) { this.insertText("\n"); this.requestRedraw(); return }
+            if (vk == 38) { this.moveCaretLine(-1, shift); return }
+            if (vk == 40) { this.moveCaretLine(1, shift); return }
+            if (vk == 37) { this.moveCaret(-1, shift); return }
+            if (vk == 39) { this.moveCaret(1, shift); return }
+            if (vk == 36) { this.moveCaret(Int32(-this.typed.size), shift); return }
+            if (vk == 35) { this.moveCaret(Int32(this.typed.size), shift); return }
+            if (vk == 65 && ctrl) { this.anchor = 0; this.caret = Int32(this.typed.size); this.requestRedraw(); return }
+        }
+        if (vk == 9) {
+            this.focusNext()
+        } else if (vk == 13) {
+            this.activateFocus()
+        } else if (vk == 37 || vk == 39) {
+            let d: Float64 = if (vk == 39) { 0.05 } else { -0.05 }
+            var v = this.ratio + d
+            if (v < 0.0) { v = 0.0 }
+            if (v > 1.0) { v = 1.0 }
+            this.onSlide(v)
+            this.requestRedraw()
+        } else if (vk == 13 || vk == 32) {
+            this.activateFocus()
+        } else if (vk == 27) {
+            this.focusIdx = -1
+            this.anchor = this.caret
+            println("[focus] cleared")
+            this.requestRedraw()
+        }
+    }
+
+    private func typedPrefix(n: Int32): String {
+        var s = ""
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (i >= n) { break }
+            s = s + ch
+            i++
+        }
+        return s
+    }
+
+    private func deleteBackward(): Unit {
+        if (this.caret != this.anchor) {
+            this.removeSelection()
+            return
+        }
+        if (this.caret <= 0) { return }
+        let n = ArrayList<String>()
+        let del = this.caret - 1
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (i != del) { n.add(ch) }
+            i++
+        }
+        this.typed = n
+        this.caret--
+        this.anchor = this.caret
+    }
+
+    private func removeSelection(): Unit {
+        let a = if (this.anchor < this.caret) { this.anchor } else { this.caret }
+        let b = if (this.anchor < this.caret) { this.caret } else { this.anchor }
+        if (a == b) { return }
+        let n = ArrayList<String>()
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (i < a || i >= b) { n.add(ch) }
+            i++
+        }
+        this.typed = n
+        this.caret = a
+        this.anchor = a
+    }
+
+    private func replaceSelectionWith(s: String): Unit {
+        this.removeSelection()
+        let n = ArrayList<String>()
+        var inserted = false
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (!inserted && i == this.caret) {
+                n.add(s)
+                inserted = true
+            }
+            n.add(ch)
+            i++
+        }
+        if (!inserted) { n.add(s) }
+        this.typed = n
+        this.caret++
+        this.anchor = this.caret
+    }
+
+    private func moveCaretLine(dir: Int32, wider: Bool): Unit {
+        let lines = this.inputLines(264.0)
+        let src = this.caretLine(lines)
+        let cl = src + dir
+        if (cl < 0 || cl >= Int32(lines.size)) { return }
+        let ln = lines[Int64(cl)]
+        let col = this.caret - lines[Int64(src)].start
+        var target = ln.start + col
+        if (target > ln.start + Int32(ln.text.size)) { target = ln.start + Int32(ln.text.size) }
+        this.caret = target
+        if (!wider) { this.anchor = target }
+        this.ensureCaretVisible()
+        this.requestRedraw()
+    }
+
+    private func moveCaret(delta: Int32, wider: Bool): Unit {
+        var c = this.caret + delta
+        if (c < 0) { c = 0 }
+        if (Int64(c) > this.typed.size) { c = Int32(this.typed.size) }
+        this.caret = c
+        if (!wider) { this.anchor = c }
+        this.requestRedraw()
+    }
+
+
+    private func joinChars(chars: ArrayList<String>): String {
+        var s = ""
+        for (c in chars) { s = s + c }
+        return s
+    }
+
+    private func substring(from: Int32, to: Int32): String {
+        var s = ""
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (i >= to) { break }
+            if (i >= from) { s = s + ch }
+            i++
+        }
+        return s
+    }
+
+    /* 视觉行：显式换行 + 按宽度折行（像素宽度，DIP） */
+    private func inputLines(wrapW: Float64): ArrayList<InputLine> {
+        let lines = ArrayList<InputLine>()
+        var cur = ArrayList<String>()
+        var w = 0.0
+        var start: Int32 = 0
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (ch == "\n") {
+                lines.add(InputLine(start, this.joinChars(cur), w))
+                cur = ArrayList<String>()
+                w = 0.0
+                start = i + 1
+            } else {
+                let cw = textWidth(ch, 16.0)
+                if (cur.size > 0 && w + cw > wrapW) {
+                    lines.add(InputLine(start, this.joinChars(cur), w))
+                    cur = ArrayList<String>()
+                    w = 0.0
+                    start = i
+                }
+                cur.add(ch)
+                w = w + cw
+            }
+            i++
+        }
+        lines.add(InputLine(start, this.joinChars(cur), w))
+        return lines
+    }
+
+    private func caretLine(lines: ArrayList<InputLine>): Int32 {
+        var idx: Int32 = 0
+        var i: Int32 = 0
+        for (ln in lines) {
+            if (this.caret >= ln.start) { idx = i }
+            i++
+        }
+        return idx
+    }
+
+    private func ensureCaretVisible(): Unit {
+        let lines = this.inputLines(264.0)
+        let cl = this.caretLine(lines)
+        if (cl < this.scrollLine) { this.scrollLine = cl }
+        if (cl > this.scrollLine + 2) { this.scrollLine = cl - 2 }
+        if (this.scrollLine < 0) { this.scrollLine = 0 }
+    }
+
+    /* 把文本按显示宽度截断（用于预编辑串不越出输入框右边界）。 */
+    private func fitText(s: String, px: Float64, maxW: Float64): String {
+        if (maxW <= 0.0) { return "" }
+        if (textWidth(s, px) <= maxW) { return s }
+        var out = ""
+        var w: Float64 = 0.0
+        for (r in s.runes()) {
+            let rs = String(r)
+            let rw = textWidth(rs, px)
+            if (w + rw > maxW) { break }
+            out += rs
+            w += rw
+        }
+        return out
+    }
+
+    private func insertText(text: String): Unit {
+        this.replaceSelectionWith(text)
+        this.ensureCaretVisible()
+    }
+
+    /* 鼠标点输入框：按 y 定位视觉行，再按 x 找最近字符边界 */
+    private func setCaretAt(nodeX: Int32, nodeY: Int32, x: Float32, y: Float32): Unit {
+        let innerW = 264.0
+        let lineH = textHeight(16.0)
+        let lines = this.inputLines(innerW)
+        let rel = Float64(y - Float32(nodeY) - 6.0)
+        var li: Int32 = if (rel <= 0.0) { 0 } else { Int32(rel / lineH) }
+        if (li >= Int32(lines.size)) { li = Int32(lines.size) - 1 }
+        li = li + this.scrollLine
+        if (li >= Int32(lines.size)) { li = Int32(lines.size) - 1 }
+        if (li < 0) { li = 0 }
+        let ln = lines[Int64(li)]
+        let local = Float64(x - Float32(nodeX) - 8.0)
+        var best: Int32 = ln.start
+        var bestD: Float64 = 1.0e18
+        let cnt = Int32(ln.text.size)
+        let cwChar = if (cnt > 0) { ln.width / Float64(cnt) } else { 0.0 }
+        var i: Int32 = 0
+        while (i < cnt) {
+            let w = cwChar * Float64(i)
+            let d = if (w < local) { local - w } else { w - local }
+            if (d < bestD) { bestD = d; best = ln.start + i }
+            i++
+        }
+        let dEnd = if (ln.width < local) { local - ln.width } else { ln.width - local }
+        if (dEnd < bestD) { best = ln.start + Int32(ln.text.size) }
+        this.caret = best
+        this.anchor = best
+        this.requestRedraw()
+    }
+
+    private func focusableIndex(nodes: ArrayList<LayoutNode>, nodeIdx: Int32): Int32 {
+        var i: Int32 = 0
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) {
+                if (i == nodeIdx) {
+                    return k
+                }
+                k++
+            }
+            i++
+        }
+        return -1
+    }
+
+    private func focusIsInput(): Bool {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var i: Int32 = 0
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) {
+                if (k == this.focusIdx) {
+                    return n.kind == 3
+                }
+                k++
+            }
+        }
+        return false
+    }
+
+    private func buttonCount(): Int32 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var c: Int32 = 0
+        var i: Int32 = 0
+        for (n in nodes) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) { c++ }
+        }
+        return c
+    }
+
+    private func focusNext(): Unit {
+        let total = this.buttonCount()
+        if (total <= 0) { return }
+        this.focusIdx = (this.focusIdx + 1) % total
+        println("[focus] control #${this.focusIdx}")
+        this.requestRedraw()
+    }
+
+    private func activateFocus(): Unit {
+        if (this.focusIdx < 0) { return }
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var idx: Int32 = 0
+        var i: Int32 = 0
+        for (n in nodes) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4) {
+                if (idx == this.focusIdx) {
+                    if (n.kind == 4) {
+                        this.onCheckChange(!this.checked)
+                        this.requestRedrawRect(Float32(n.x), Float32(n.y), Float32(n.width), Float32(n.height))
+                    } else {
+                        match (n.onClick) {
+                            case Some(f) => f()
+                            case None => ()
+                        }
+                    }
+                }
+                idx++
+            }
+        }
+    }
+
+    private func onResize(e: CwEvent): Unit {
+        this.sizeLock.lock()
+        try {
+            this.renderW = e.a
+            this.renderH = e.b
+            this.renderScale = displayScale(this.token)
+            gMeasureScale = this.renderScale
+            this.layoutW = -1
+            /* 尺寸变化必须整帧重画：否则 renderOneFrame 会因为 dirty=false 直接返回，
+             * 窗口变大后在 Linux/X11 上留下未绘制的条带（Win32 同样存在该隐患）。 */
+            this.fullDirty = true
+        } finally {
+            this.sizeLock.unlock()
+        }
+        this.dirty.store(true)
+        println("[resize] ${e.a} x ${e.b} (logical ${e.fx} x ${e.fy})")
+        this.requestRender()
+    }
+
+    /* 渲染线程主循环：只处理「画一帧」请求与退出哨兵 */
+    private func renderLoop(): Unit {
+        while (true) {
+            match (this.renderQ.remove(Duration.minute)) {
+                case Some(job) =>
+                    if (job.exit) {
+                        break
+                    }
+                    this.renderOneFrame(job.w, job.h, job.s)
+                case None => continue
+            }
+        }
+        this.rendererDone.store(true)
+    }
+
+    /* 渲染线程：取槽（忙则短暂重试）→ 画 → submit；失败不让 UI 线程阻塞 */
+    private func renderOneFrame(w: Int32, h: Int32, s: Float32): Unit {
+        if (w <= 0 || h <= 0) {
+            return
+        }
+        if (!this.dirty.compareAndSwap(true, false)) { return }
+        var full = false
+        var rx: Int32 = 0
+        var ry: Int32 = 0
+        var rw: Int32 = 0
+        var rh: Int32 = 0
+        this.sizeLock.lock()
+        try {
+            full = this.fullDirty
+            rx = this.dX; ry = this.dY; rw = this.dW; rh = this.dH
+            this.fullDirty = false
+            this.dW = 0; this.dH = 0; this.dX = -1
+        } finally {
+            this.sizeLock.unlock()
+        }
+        if (!full && (rw <= 0 || rh <= 0)) {
+            return
+        }
+        var tries = 0
+        while (tries < 40) {
+            match (acquireFrame(this.token)) {
+                case Some(fb) =>
+                    try {
+                        this.renderFrame(fb, w, h, s)
+                        if (full) {
+                            fb.submit()
+                        } else {
+                            fb.submitRect(rx, ry, rw, rh)
+                        }
+                    } catch (err: Exception) {
+                        fb.release()
+                        println("[cangwu] paint failed: ${err.message}")
+                        this.restoreDirtyFull()
+                    }
+                    return
+                case None =>
+                    tries++
+                    sleep(Duration.millisecond * 3)
+            }
+        }
+        /* 40 次仍拿不到槽：本帧被丢弃，但 dirty 已在开头消费掉。
+         * 不补回来就永远少一次重画，窗口会停在旧画面上（错位色带）。 */
+        println("[cangwu] acquire frame timeout, retry on next redraw")
+        this.restoreDirtyFull()
+    }
+
+    /* 让下一次渲染是整帧重画：把已消费的 dirty/fullDirty 恢复回来。 */
+    private func restoreDirtyFull(): Unit {
+        this.sizeLock.lock()
+        try {
+            this.fullDirty = true
+        } finally {
+            this.sizeLock.unlock()
+        }
+        this.dirty.store(true)
+        this.requestRender()
+    }
+
+    private func enqueueRender(): Unit {
+        var w: Int32 = 0
+        var h: Int32 = 0
+        var s: Float32 = 1.0
+        this.sizeLock.lock()
+        try {
+            w = this.renderW
+            h = this.renderH
+            s = this.renderScale
+        } finally {
+            this.sizeLock.unlock()
+        }
+        if (!this.renderQ.tryAdd(RenderJob(w, h, s, false))) {
+            /* 队列满：丢弃本帧，下一次 Redraw 会再来 */
+        }
+    }
+
+    /* 命中测试：按钮节点（kind==1）包含 DIP 点则返回节点下标，否则 -1 */
+    private func hitTest(x: Float32, y: Float32): Int32 {
+        var w: Int32 = 0
+        var s: Float32 = 1.0
+        this.sizeLock.lock()
+        try {
+            w = this.renderW
+            s = this.renderScale
+        } finally {
+            this.sizeLock.unlock()
+        }
+        if (w <= 0) {
+            return -1
+        }
+        let xd = x
+        let yd = y
+        var cached = false
+        this.sizeLock.lock()
+        cached = this.layoutW == w && this.layoutS == s && this.layoutCache.size > 0
+        this.sizeLock.unlock()
+        let nodes = ArrayList<LayoutNode>()
+        if (cached) {
+            for (n0 in this.layoutCache) { nodes.add(n0) }
+        } else {
+            layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+            this.sizeLock.lock()
+            this.layoutCache = nodes
+            this.layoutW = w
+            this.layoutS = s
+            this.sizeLock.unlock()
+        }
+        var i: Int32 = 0
+        for (n in nodes) {
+            if ((n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
+                Float64(yd) >= Float64(n.y) && Float64(yd) <= Float64(n.y + n.height)) {
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    /* 发布无障碍快照（名称/类型/矩形，DIP）。动作模式不在 MVP 暴露，见 §5.3。 */
+    private func publishA11yFrom(nodes: ArrayList<LayoutNode>): Unit {
+        let out = ArrayList<CwA11yNode>()
+        let valueText = this.typedText()
+        let checkedNow = this.checked
+        let ratioNow = this.ratio
+        for (n in nodes) {
+            match (n.kind) {
+                case 0 => out.add(CwA11yNode(0, n.x, n.y, n.width, n.height, n.label, 0))
+                case 1 => out.add(CwA11yNode(1, n.x, n.y, n.width, n.height, n.label, 0))
+                case 3 =>
+                    let suffix: String = if (valueText.isEmpty()) { "" } else { "：" + valueText }
+                    out.add(CwA11yNode(3, n.x, n.y, n.width, n.height, "输入框" + suffix, 0))
+                case 4 =>
+                    let state: String = if (checkedNow) { "（已选中）" } else { "（未选中）" }
+                    out.add(CwA11yNode(4, n.x, n.y, n.width, n.height, n.label + state, if (checkedNow) { 1 } else { 0 }))
+                case 5 =>
+                    let pct = Int32(ratioNow * 100.0 + 0.5)
+                    out.add(CwA11yNode(5, n.x, n.y, n.width, n.height, n.label + "（${pct}%）", 0))
+                case _ => ()
+            }
+        }
+        publishA11y(out)
+    }
+
+    private func dispatchClick(idx: Int32): Unit {
+        var w: Int32 = 0
+        var s: Float32 = 1.0
+        this.sizeLock.lock()
+        try {
+            w = this.renderW
+            s = this.renderScale
+        } finally {
+            this.sizeLock.unlock()
+        }
+        let nodes = ArrayList<LayoutNode>()
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        if (idx >= 0 && Int64(idx) < nodes.size) {
+            let node = nodes[Int64(idx)]
+            if (node.kind == 5) {
+                let wt: Float64 = if (node.width <= 0) { 1.0 } else { Float64(node.width) }
+                var v: Float64 = (Float64(this.pressedX) - Float64(node.x) - 6.0) / (wt - 12.0)
+                if (v < 0.0) { v = 0.0 }
+                if (v > 1.0) { v = 1.0 }
+                this.onSlide(v)
+                this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
+            } else if (node.kind == 4) {
+                this.onCheckChange(!this.checked)
+                this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
+            } else {
+                match (node.onClick) {
+                    case Some(f) => f()
+                    case None => ()
+                }
+            }
+        }
+    }
+
+    /* 渲染：背景渐变 + 元素树（文本/按钮）；只允许渲染线程调用 */
+    private func renderFrame(fb: FrameBuffer, w: Int32, h: Int32, s: Float32): Unit {
+        if (w <= 0 || h <= 0) {
+            return
+        }
+        var y: Int32 = 0
+        while (y < h) {
+            let r: Int32 = 26 + (y * 70) / h
+            let g: Int32 = 38 + (y * 40) / h
+            let b: Int32 = 64
+            let rgb: Int32 = (r << 16) | (g << 8) | b
+            let color: UInt32 = UInt32(0xFF000000) | UInt32(rgb)
+            fb.fillRect(0, y, w, 1, color)
+            y++
+        }
+        fb.fillRect(0, 0, w, 8, UInt32(0xFF4E9A8B))
+        fb.fillRect(0, h - 8, w, 8, UInt32(0xFF2B4C6F))
+
+        let nodes = ArrayList<LayoutNode>()
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        this.publishA11yFrom(nodes)
+        var i: Int32 = 0
+        for (n in nodes) {
+            let px: Int32 = Int32(16.0 * Float64(s) + 0.5)
+            let fx = Int32(Float64(n.x) * Float64(s) + 0.5)
+            let fy = Int32(Float64(n.y) * Float64(s) + 0.5)
+            match (n.kind) {
+                case 0 =>
+                    fb.text(fx, fy, px, n.label, UInt32(0xFFE8EEF7))
+                case 1 =>
+                    let bw = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let bh = Int32(Float64(n.height) * Float64(s) + 0.5)
+                    fb.fillRect(fx, fy, bw, bh, UInt32(0xFF3B6EA5))
+                    fb.fillRect(fx, fy, bw, 2, UInt32(0xFF7FB3E8))
+                    let tw = Int32(textWidth(n.label, 16.0) * Float64(s) + 0.5)
+                    let th = Int32(textHeight(16.0) * Float64(s) + 0.5)
+                    fb.text(fx + (bw - tw) / 2, fy + (bh - th) / 2, px, n.label, UInt32(0xFFF2F5F9))
+                case 4 =>
+                    let box = Int32(20.0 * Float64(s) + 0.5)
+                    fb.fillRect(fx, fy, box, box, if (n.label.size >= 0) { UInt32(0xFF1B2230) } else { UInt32(0xFF1B2230) })
+                    fb.fillRect(fx, fy, box, Int32(1.0 * Float64(s)), UInt32(0xFF6B7A92))
+                    fb.fillRect(fx, fy + box - Int32(1.0 * Float64(s)), box, Int32(1.0 * Float64(s)), UInt32(0xFF6B7A92))
+                    fb.fillRect(fx, fy, Int32(1.0 * Float64(s)), box, UInt32(0xFF6B7A92))
+                    fb.fillRect(fx + box - Int32(1.0 * Float64(s)), fy, Int32(1.0 * Float64(s)), box, UInt32(0xFF6B7A92))
+                    let checkedNow = this.checked
+                    if (checkedNow) {
+                        fb.fillRect(fx + Int32(5.0 * Float64(s)), fy + Int32(5.0 * Float64(s)),
+                                    box - Int32(10.0 * Float64(s)), box - Int32(10.0 * Float64(s)), UInt32(0xFF8AB4D0))
+                    }
+                    fb.text(fx + box + Int32(8.0 * Float64(s)), fy + Int32(1.0 * Float64(s)), px, n.label, UInt32(0xFFDCE6F2))
+                case 3 =>
+                    let bw3 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let bh3 = Int32(Float64(n.height) * Float64(s) + 0.5)
+                    fb.fillRect(fx, fy, bw3, bh3, UInt32(0xFF151A24))
+                    fb.fillRect(fx, fy, bw3, Int32(2.0 * Float64(s)), UInt32(0xFF3A4556))
+                    fb.fillRect(fx, fy + bh3 - Int32(2.0 * Float64(s)), bw3, Int32(2.0 * Float64(s)), UInt32(0xFF3A4556))
+                    let pad3 = 8.0
+                    let tx3 = fx + Int32(pad3 * Float64(s))
+                    let ty3 = fy + Int32(6.0 * Float64(s))
+                    /* 折行宽度取「节点内宽」（左右各 8 的内边距），与点击定位保持一致 */
+                    let innerW3 = Float64(n.width) - pad3 * 2.0
+                    let lines3 = this.inputLines(innerW3)
+                    let lineH3 = textHeight(16.0)
+                    /* 盒高 = 3 行 + 上下各 6 的内边距；布局可能把高度压小，这里只扣顶部内边距，
+                     * 保证 3 行都画得出来、底部不留空行（V55）。 */
+                    var visible3 = Int32((Float64(n.height) - 6.0) / lineH3)
+                    if (visible3 < 1) { visible3 = 1 }
+                    let maxScroll3: Int32 = if (lines3.size > Int64(visible3)) { Int32(lines3.size) - visible3 } else { Int32(0) }
+                    if (this.scrollLine > maxScroll3) { this.scrollLine = maxScroll3 }
+                    if (this.scrollLine < 0) { this.scrollLine = 0 }
+                    /* 只画 [scrollLine, scrollLine+visible3) 的行：滚轮滚动后越界的文字/光标
+                     * 必须裁掉，否则会画到输入框外面（V55）。 */
+                    let first3 = this.scrollLine
+                    let last3 = first3 + visible3
+                    if (this.focusIsInput()) {
+                        let sa = if (this.anchor < this.caret) { this.anchor } else { this.caret }
+                        let sb = if (this.anchor < this.caret) { this.caret } else { this.anchor }
+                        if (sa != sb) {
+                            var li: Int32 = 0
+                            for (ln in lines3) {
+                                let ls = ln.start
+                                let le = ln.start + Int32(ln.text.size)
+                                let x1s = if (sa > ls) { sa } else { ls }
+                                let x2s = if (sb < le) { sb } else { le }
+                                if (x1s < x2s && li >= first3 && li < last3) {
+                                    let w1 = textWidth(this.substring(ln.start, x1s), 16.0)
+                                    let w2 = textWidth(this.substring(ln.start, x2s), 16.0)
+                                    let ly = ty3 + Int32((Float64(li - first3) * lineH3) * Float64(s))
+                                    fb.fillRect(tx3 + Int32(w1 * Float64(s)), ly, Int32((w2 - w1) * Float64(s) + 0.5), Int32(lineH3 * Float64(s)), UInt32(0xFF4A90D9))
+                                }
+                                li++
+                            }
+                        }
+                    }
+                    var li2: Int32 = 0
+                    for (ln in lines3) {
+                        if (ln.text.size > 0 && li2 >= first3 && li2 < last3) {
+                            let ly = ty3 + Int32((Float64(li2 - first3) * lineH3) * Float64(s))
+                            fb.text(tx3, ly, px, ln.text, UInt32(0xFFDCE6F2))
+                        }
+                        li2++
+                    }
+                    let pre3 = this.preeditText()
+                    if (pre3.size > 0 && lines3.size > 0) {
+                        let lastIdx = Int32(lines3.size) - 1
+                        if (lastIdx >= first3 && lastIdx < last3) {
+                            let baseW = lines3[Int64(lastIdx)].width
+                            let room = innerW3 - baseW - 2.0
+                            let shown = this.fitText(pre3, 16.0, room)
+                            if (shown.size > 0) {
+                                let ly = ty3 + Int32((Float64(lastIdx - first3) * lineH3) * Float64(s))
+                                fb.text(tx3 + Int32(baseW * Float64(s)), ly, px, shown, UInt32(0xFF93A6BE))
+                            }
+                        }
+                    }
+                    if (this.focusIsInput()) {
+                        let cl3 = this.caretLine(lines3)
+                        if (cl3 >= first3 && cl3 < last3) {
+                            let ln3 = lines3[Int64(cl3)]
+                            var colW = textWidth(this.substring(ln3.start, this.caret), 16.0)
+                            let maxW3 = innerW3 - 2.0
+                            if (colW > maxW3) { colW = maxW3 }
+                            if (colW < 0.0) { colW = 0.0 }
+                            let ly = ty3 + Int32((Float64(cl3 - first3) * lineH3) * Float64(s))
+                            fb.fillRect(tx3 + Int32(colW * Float64(s)), ly, Int32(2.0 * Float64(s)), Int32(lineH3 * Float64(s)), UInt32(0xFFDCE6F2))
+                        }
+                    }
+                case 5 =>
+                    let bw5 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let cy5 = fy + Int32(Float64(n.height) * 0.5 * Float64(s))
+                    let trackH = Int32(4.0 * Float64(s))
+                    fb.fillRect(fx, cy5 - trackH / 2, bw5, trackH, UInt32(0xFF3A4556))
+                    let filled = Int32(Float64(bw5) * this.ratio + 0.5)
+                    fb.fillRect(fx, cy5 - trackH / 2, filled, trackH, UInt32(0xFF5B8DB8))
+                    let knob = Int32(12.0 * Float64(s))
+                    fb.fillRect(fx + filled - knob / 2, cy5 - knob / 2, knob, knob, UInt32(0xFFDCE6F2))
+                    fb.text(fx + bw5 + Int32(8.0 * Float64(s)), cy5 - Int32(8.0 * Float64(s)), px, n.label, UInt32(0xFFDCE6F2))
+                case _ => ()
+            }
+            if (this.focusIdx >= 0) {
+                var bi: Int32 = 0
+                for (nn in nodes) {
+                    if (nn.kind == 1 || nn.kind == 3) {
+                        if (bi == this.focusIdx) {
+                            let bx = Int32(Float64(nn.x) * Float64(s) + 0.5)
+                            let by = Int32(Float64(nn.y) * Float64(s) + 0.5)
+                            let bwid = Int32(Float64(nn.width) * Float64(s) + 0.5)
+                            let bhei = Int32(Float64(nn.height) * Float64(s) + 0.5)
+                            fb.fillRect(bx - 2, by - 2, bwid + 4, 2, UInt32(0xFFFFD166))
+                            fb.fillRect(bx - 2, by + bhei, bwid + 4, 2, UInt32(0xFFFFD166))
+                        }
+                        bi++
+                    }
+                }
+            }
+        }
+    }
+
+    /*
+     * 阻塞式主循环：内部调用 cw_app_run，直到窗口关闭。
+     * 返回进程退出码；只允许调用一次，返回后 App 不可再用（§3.5）。
+     */
+    public func run(): Int64 {
+        this.runLock.lock()
+        try {
+            if (this.ran) {
+                println("[cangwu] run() called twice; second call ignored")
+                return Int64(this.exitCode)
+            }
+            this.ran = true
+        } finally {
+            this.runLock.unlock()
+        }
+        this.exitCode = runApp(this.token)
+        this.closed.store(true)
+        // 停渲染线程：投退出哨兵并给它一个短暂的收尾窗口，避免进程拖着空闲线程退出
+        this.renderQ.add(RenderJob(0, 0, 1.0, true))
+        var waited = 0
+        while (!this.rendererDone.load() && waited < 400) {
+            sleep(Duration.millisecond * 5)
+            waited++
+        }
+        destroyApp(this.token)
+        /* 验证 destroy 后的 ABI 语义：任何投递都应返回 CW_ERR_CLOSED(-1)，而不是含糊的 INVALID */
+        let rc = postAfterCloseProbe(this.token)
+        println("[closed-check] post after destroy rc=${rc}")
+        return Int64(this.exitCode)
+    }
+
+    public func isClosed(): Bool {
+        return this.closed.load()
+    }
+
+    /* 线程安全：入命令队列并唤醒 C UI 线程，不在调用线程执行 UI 操作 */
+    public func close(): Unit {
+        if (!this.closed.load()) {
+            postClose(this.token)
+        }
+    }
+
+    /* 输入法内联预编辑开关（默认关闭）。
+     * 关闭时（默认）中文等组合输入直接经 TEXT 事件上屏，候选窗由输入法自己绘制，
+     * 界面不需要额外处理；开启后平台层会把预编辑串经 IME_PREEDIT 事件上报，
+     * 由输入框以内联方式显示（Linux/X11 支持；Win32 由系统输入法窗口负责，调用不报错但无变化）。 */
+    public func setImePreedit(enabled: Bool): Unit {
+        this.preeditEnabled = enabled
+        if (!this.closed.load()) {
+            postImePreedit(this.token, enabled)
+        }
+    }
+
+    public func imePreeditEnabled(): Bool {
+        return this.preeditEnabled
+    }
+
+    /* 请求重绘：投递 Redraw 事件（任意线程），C UI 线程处理时回调 render */
+    public func requestRedraw(): Unit {
+        this.sizeLock.lock()
+        this.fullDirty = true
+        this.sizeLock.unlock()
+        this.dirty.store(true)
+        if (!this.closed.load()) {
+            postRedraw(this.token)
+        }
+    }
+
+    /* 局部重绘：坐标/尺寸为 DIP，内部换算为物理像素并合并 */
+    public func requestRedrawRect(x: Float32, y: Float32, w: Float32, h: Float32): Unit {
+        this.sizeLock.lock()
+        try {
+            if (this.fullDirty) { return }
+            let s = this.renderScale
+            let px = Int32(x * s)
+            let py = Int32(y * s)
+            let pw = Int32(w * s)
+            let ph = Int32(h * s)
+            if (this.dW <= 0) {
+                this.dX = px; this.dY = py; this.dW = pw; this.dH = ph
+            } else {
+                let x0 = if (px < this.dX) { px } else { this.dX }
+                let y0 = if (py < this.dY) { py } else { this.dY }
+                let x1a = this.dX + this.dW
+                let x1b = px + pw
+                let y1a = this.dY + this.dH
+                let y1b = py + ph
+                let x1 = if (x1a > x1b) { x1a } else { x1b }
+                let y1 = if (y1a > y1b) { y1a } else { y1b }
+                this.dX = x0; this.dY = y0; this.dW = x1 - x0; this.dH = y1 - y0
+            }
+        } finally {
+            this.sizeLock.unlock()
+        }
+        this.dirty.store(true)
+        if (!this.closed.load()) { postRedraw(this.token) }
+    }
+
+    /* 事件线程收到 Redraw 后：把「画一帧」交给渲染线程（不阻塞 C UI 线程） */
+    private func requestRender(): Unit {
+        this.enqueueRender()
+    }
+
+    public func displayScale(): Float32 {
+        return displayScale(this.token)
+    }
+
+    public func windowSize(): (Int32, Int32) {
+        this.sizeLock.lock()
+        try {
+            return (this.renderW, this.renderH)
+        } finally {
+            this.sizeLock.unlock()
+        }
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

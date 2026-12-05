@@ -1,0 +1,171 @@
+/* native/src/test/x11_input.c —— Linux/X11 合成输入校验工具
+ *
+ * 用途：在无 xdotool 的环境里向苍梧窗口投递合成的鼠标/键盘/尺寸事件，
+ * 验证「X 事件 → ABI 事件队列 → 仓颉回调 → 重绘」整条链路。
+ *
+ * 构建：gcc -O2 -o tmp_linux/xsend native/src/test/x11_input.c -lX11
+ * 用法：./xsend [wm_class] [demo|esc|ctrlq|resize|close]
+ *   demo   点击「点我 +1」→ 点击输入框 → 键入 ab（默认）
+ *   esc    发送 Escape（清焦点）
+ *   ctrlq  发送 Ctrl+Q（纯键盘关闭，无窗口管理器时用）
+ *   resize 把窗口调整为 960x680（验证 ConfigureNotify → WINDOW_RESIZE → 整帧重绘）
+ *   close  模拟 WM 关闭按钮（WM_DELETE_WINDOW → 应用正常退出）
+ */
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+
+static int match_class(Display* d, Window w, const char* want)
+{
+    XClassHint h;
+    memset(&h, 0, sizeof(h));
+    if (!XGetClassHint(d, w, &h)) return 0;
+    int ok = (h.res_name && strstr(h.res_name, want)) ||
+             (h.res_class && strstr(h.res_class, want));
+    if (h.res_name) XFree(h.res_name);
+    if (h.res_class) XFree(h.res_class);
+    return ok;
+}
+
+static Window find_rec(Display* d, Window w, const char* want, int depth)
+{
+    if (match_class(d, w, want)) return w;
+    if (depth <= 0) return 0;
+    Window root, parent, *kids = NULL;
+    unsigned int n = 0;
+    if (!XQueryTree(d, w, &root, &parent, &kids, &n)) return 0;
+    Window found = 0;
+    for (unsigned int i = 0; i < n && !found; ++i) found = find_rec(d, kids[i], want, depth - 1);
+    if (kids) XFree(kids);
+    return found;
+}
+
+static void send_button(Display* d, Window w, int x, int y, int press)
+{
+    XEvent e;
+    memset(&e, 0, sizeof(e));
+    e.xbutton.type = press ? ButtonPress : ButtonRelease;
+    e.xbutton.display = d;
+    e.xbutton.window = w;
+    e.xbutton.root = DefaultRootWindow(d);
+    e.xbutton.x = x;
+    e.xbutton.y = y;
+    e.xbutton.x_root = x;
+    e.xbutton.y_root = y;
+    e.xbutton.button = Button1;
+    e.xbutton.state = 0;
+    e.xbutton.same_screen = True;
+    e.xbutton.time = CurrentTime;
+    XSendEvent(d, w, True, press ? ButtonPressMask : ButtonReleaseMask, &e);
+    XFlush(d);
+}
+
+static void send_key_mod(Display* d, Window w, KeySym ks, unsigned int state)
+{
+    KeyCode kc = XKeysymToKeycode(d, ks);
+    if (!kc) {
+        fprintf(stderr, "xsend: no keycode for keysym 0x%lx\n", (unsigned long)ks);
+        return;
+    }
+    for (int press = 1; press >= 0; --press) {
+        XEvent e;
+        memset(&e, 0, sizeof(e));
+        e.xkey.type = press ? KeyPress : KeyRelease;
+        e.xkey.display = d;
+        e.xkey.window = w;
+        e.xkey.root = DefaultRootWindow(d);
+        e.xkey.keycode = kc;
+        e.xkey.state = state;
+        e.xkey.same_screen = True;
+        e.xkey.time = CurrentTime;
+        XSendEvent(d, w, True, press ? KeyPressMask : KeyReleaseMask, &e);
+        XFlush(d);
+        usleep(20000);
+    }
+}
+
+static void send_key(Display* d, Window w, KeySym ks)
+{
+    send_key_mod(d, w, ks, 0);
+}
+
+static int ignore_x_error(Display* d, XErrorEvent* e)
+{
+    (void)d;
+    (void)e;
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    const char* want = argc > 1 ? argv[1] : "cangwu";
+    const char* mode = argc > 2 ? argv[2] : "demo";
+    Display* d = XOpenDisplay(NULL);
+    if (!d) {
+        fprintf(stderr, "xsend: XOpenDisplay failed\n");
+        return 1;
+    }
+    /* 应用可能在按键按下后立刻销毁窗口，随后的 KeyRelease 会撞 BadWindow，
+     * 这里的错误一律忽略（校验工具不需要因竞态失败）。 */
+    XSetErrorHandler(ignore_x_error);
+    Window w = find_rec(d, DefaultRootWindow(d), want, 4);
+    if (!w) {
+        fprintf(stderr, "xsend: window with WM_CLASS '%s' not found\n", want);
+        XCloseDisplay(d);
+        return 2;
+    }
+    printf("target window 0x%lx mode=%s\n", (unsigned long)w, mode);
+
+    if (strcmp(mode, "esc") == 0) {
+        send_key(d, w, XK_Escape);
+        printf("escape sent\n");
+    } else if (strcmp(mode, "ctrlq") == 0) {
+        /* 纯键盘退出路径：Ctrl+Q（WSLg 没有标题栏关闭按钮时用） */
+        send_key_mod(d, w, XK_q, ControlMask);
+        printf("ctrl+q sent\n");
+    } else if (strcmp(mode, "close") == 0) {
+        /* 模拟窗口管理器的关闭按钮：WM_PROTOCOLS + WM_DELETE_WINDOW */
+        Atom wm_protocols = XInternAtom(d, "WM_PROTOCOLS", False);
+        Atom wm_delete = XInternAtom(d, "WM_DELETE_WINDOW", False);
+        XEvent e;
+        memset(&e, 0, sizeof(e));
+        e.xclient.type = ClientMessage;
+        e.xclient.display = d;
+        e.xclient.window = w;
+        e.xclient.message_type = wm_protocols;
+        e.xclient.format = 32;
+        e.xclient.data.l[0] = (long)wm_delete;
+        e.xclient.data.l[1] = CurrentTime;
+        XSendEvent(d, w, False, NoEventMask, &e);
+        XFlush(d);
+        printf("wm_delete sent\n");
+        usleep(400000);
+    } else if (strcmp(mode, "resize") == 0) {
+        XResizeWindow(d, w, 960, 680);
+        XFlush(d);
+        usleep(600000);
+        printf("resize sent\n");
+    } else {
+        /* 1) 点击「点我 +1」按钮（counter 示例默认布局，逻辑像素 70,286） */
+        send_button(d, w, 70, 286, 1);
+        usleep(40000);
+        send_button(d, w, 70, 286, 0);
+        usleep(300000);
+
+        /* 2) 点击输入框，再键入 ab */
+        send_button(d, w, 200, 210, 1);
+        usleep(40000);
+        send_button(d, w, 200, 210, 0);
+        usleep(200000);
+        send_key(d, w, XK_a);
+        usleep(120000);
+        send_key(d, w, XK_b);
+        usleep(400000);
+        printf("events sent\n");
+    }
+    XCloseDisplay(d);
+    return 0;
+}
