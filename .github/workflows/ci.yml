@@ -1,0 +1,171 @@
+name: CI
+
+# 三层回归，按「不依赖仓颉 SDK」到「依赖 SDK」排列：
+#   1. native-linux   —— 只用 gcc + Xvfb 编译 C 平台层并跑 C 级 ABI 自检（永远启用）
+#   2. native-windows —— 用 MSYS2/UCRT64 的 gcc 编译 Windows C 平台层（永远启用）
+#   3. cangjie-*      —— 完整构建 + scripts/smoke.* 应用级冒烟，仅在配置了
+#                        CANGJIE_SDK_URL 仓库变量时运行（SDK 需自行托管）
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CANGJIE_SDK_URL: ${{ vars.CANGJIE_SDK_URL }}
+
+jobs:
+  native-linux:
+    name: native / Linux X11（C 级 ABI 自检）
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libfreetype-dev pkg-config xvfb fonts-wqy-microhei
+
+      - name: 编译原生层
+        run: |
+          mkdir -p native/cffi
+          CFLAGS="-O2 -fPIC -Wall -Wextra -I native/include -I native/src/render -I native/src/x11 -I native/src/text"
+          CFLAGS="$CFLAGS $(pkg-config --cflags x11 freetype2)"
+          gcc $CFLAGS -c native/src/x11/cw_x11.c            -o native/cffi/cw_x11.o
+          gcc $CFLAGS -c native/src/render/cw_render_cpu_x11.c -o native/cffi/cw_render_cpu_x11.o
+          gcc $CFLAGS -c native/src/text/cw_text_ft.c        -o native/cffi/cw_text_ft.o
+          ar rcs native/cffi/libcw.a native/cffi/cw_x11.o native/cffi/cw_render_cpu_x11.o native/cffi/cw_text_ft.o
+          ar t native/cffi/libcw.a
+
+      - name: 编译 ABI 自检
+        run: |
+          gcc -O2 -Wall -I native/include \
+            -o native/cffi/frame_test_x11 native/src/test/frame_test_x11.c \
+            -L native/cffi -lcw -lX11 -lfreetype -lpthread -lm
+
+      - name: 运行 ABI 自检（Xvfb）
+        run: |
+          chmod +x native/cffi/frame_test_x11
+          xvfb-run -a -s "-screen 0 1280x800x24" timeout 90 ./native/cffi/frame_test_x11
+        env:
+          CW_DEBUG_X11: ""
+          CW_DEBUG_PRESENT: ""
+
+  native-windows:
+    name: native / Windows（C 层可编译）
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: 编译 Windows 原生层
+        shell: msys2 {0}
+        run: |
+          mkdir -p native/cffi
+          gcc -O2 -Wall -Wextra -DUNICODE -D_UNICODE -I native/include -I native/src/render \
+            -c native/src/win32/cw_win32.c             -o native/cffi/cw_win32.o
+          gcc -O2 -Wall -Wextra -DUNICODE -D_UNICODE -I native/include -I native/src/render \
+            -c native/src/render/cw_render_cpu.c       -o native/cffi/cw_render_cpu.o
+          gcc -O2 -Wall -Wextra -DUNICODE -D_UNICODE -I native/include -I native/src/render \
+            -c native/src/render/cw_render_skia_loader.c -o native/cffi/cw_render_skia_loader.o
+          ar rcs native/cffi/libcw.a native/cffi/cw_win32.o native/cffi/cw_render_cpu.o native/cffi/cw_render_skia_loader.o
+          ar t native/cffi/libcw.a
+
+      - name: 编译 Windows ABI 自检（只编译，窗口用例需要交互式桌面）
+        shell: msys2 {0}
+        run: |
+          gcc -O2 -Wall -I native/include -c native/src/test/frame_test.c -o native/cffi/frame_test_win32.o
+
+  cangjie-linux:
+    name: cangjie / Linux 全量冒烟
+    if: ${{ vars.CANGJIE_SDK_URL != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libfreetype-dev pkg-config xvfb fonts-wqy-microhei unzip
+
+      - name: 下载仓颉 SDK
+        run: |
+          curl -fL --retry 3 "$CANGJIE_SDK_URL" -o /tmp/cangjie-sdk
+          mkdir -p /tmp/cangjie
+          case "$CANGJIE_SDK_URL" in
+            *.zip) unzip -q /tmp/cangjie-sdk -d /tmp/cangjie ;;
+            *)     tar -xf /tmp/cangjie-sdk -C /tmp/cangjie ;;
+          esac
+          ROOT="$(dirname "$(find /tmp/cangjie -type f -name cjc -perm -u+x | head -n1)")"
+          echo "CANGJIE_HOME=$(dirname "$ROOT")" >> "$GITHUB_ENV"
+          echo "仓颉 SDK 根目录：$(dirname "$ROOT")"
+
+      - name: 构建并冒烟
+        run: |
+          export PATH="$CANGJIE_HOME/bin:$CANGJIE_HOME/tools/bin:$PATH"
+          export LD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/linux_x86_64_cjnative"
+          cjc --version
+          xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/smoke.sh
+        env:
+          DISPLAY: ":0"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-smoke
+          path: |
+            tmp_linux/*.png
+            tmp_linux/*.log
+          if-no-files-found: ignore
+
+  cangjie-windows:
+    name: cangjie / Windows 全量冒烟
+    if: ${{ vars.CANGJIE_SDK_URL != '' }}
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: 下载仓颉 SDK
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "cangjie-sdk"
+          Invoke-WebRequest -Uri $env:CANGJIE_SDK_URL -OutFile $zip -UseBasicParsing
+          $dir = Join-Path $env:RUNNER_TEMP "cangjie"
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $cjc = Get-ChildItem -Path $dir -Recurse -Filter cjc.exe | Select-Object -First 1
+          if (-not $cjc) { throw "SDK 里找不到 cjc.exe" }
+          $home_ = $cjc.Directory.Parent.FullName
+          "CANGJIE_HOME=$home_" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "仓颉 SDK 根目录：$home_"
+
+      - name: 构建并冒烟
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:CANGJIE_HOME\bin;$env:CANGJIE_HOME\tools\bin;C:\msys64\ucrt64\bin;$env:PATH"
+          cjc --version
+          pwsh -NoProfile -File scripts/smoke.ps1 -Backend cpu
+        # 提示：Windows runner 是 session 0，创建可见窗口可能受限；
+        # 若该作业不稳定，改为 self-hosted runner 或仅保留 native-windows 编译检查。

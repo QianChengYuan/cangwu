@@ -98,6 +98,20 @@ DLL 缺失时框架自动回退 CPU 后端 / 无无障碍（Linux 侧 UIA 符号
 
 Linux 冒烟脚本会把截图与日志写到 `tmp_linux/`（已 gitignore），失败时打印应用日志。
 
+## 持续集成
+
+`.github/workflows/ci.yml` 分四层，前两层不需要仓颉 SDK：
+
+| 作业 | 内容 | 触发条件 |
+|---|---|---|
+| `native-linux` | gcc 编译 X11/FreeType 原生层 → `ar` 打包 → `xvfb-run` 跑 `frame_test_x11`（C 级 ABI 自检）| 始终 |
+| `native-windows` | MSYS2/UCRT64 的 gcc 编译 Win32 原生层并校验归档成员 | 始终 |
+| `cangjie-linux` | 下载 SDK → `scripts/build.sh` → `scripts/smoke.sh`（Xvfb 下跑应用级冒烟）| 仓库变量 `CANGJIE_SDK_URL` 非空 |
+| `cangjie-windows` | 下载 SDK → `scripts/smoke.ps1 -Backend cpu` | 同上 |
+
+仓颉 SDK 需要自行托管（把下载地址放进仓库变量 `CANGJIE_SDK_URL`，zip/tar.gz 均可，工作流会自动找到 `cjc`）。
+Windows runner 是 session 0，建可见窗口可能受限；若 `cangjie-windows` 不稳定，可改为 self-hosted runner 或只保留 `native-windows` 的编译检查。
+
 ### 平台层验证工具（Linux）
 
 `native/src/test/` 下有三个小工具，在没有 `xdotool`/`xwd` 的 WSLg 环境里校验平台层：
