@@ -1,0 +1,14 @@
+[package]
+  cjc-version = "1.2.0"
+  name = "hello_counter"
+  version = "0.1.0"
+  output-type = "executable"
+
+[dependencies]
+  cangwu = { path = "../.." }
+
+[target.x86_64-w64-mingw32]
+  link-option = "-lgdi32 -limm32"
+
+[target.x86_64-unknown-linux-gnu]
+  link-option = "-lX11 -lfreetype -lpthread -lm"

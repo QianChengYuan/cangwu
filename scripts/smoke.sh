@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# scripts/smoke.sh —— 苍梧 Linux/X11 冒烟回归
+#
+# 两层验证：
+#   1. C 级 ABI 自检（native/src/test/frame_test_x11.c）：创建/帧槽/文本/度量/
+#      错误码/事件注入/关闭语义，不依赖仓颉运行时
+#   2. 应用级（examples/counter）：启动 → 首帧抓像素 → 两条退出路径
+#        a) 合成 WM_DELETE_WINDOW（有窗口管理器的场景）
+#        b) 合成 Ctrl+Q（WSLg 这类没有标题栏关闭按钮的场景）
+#      各自校验退出码 0 与日志中的正常退出标记
+#
+# 用法：
+#   scripts/smoke.sh            # 先构建再冒烟
+#   scripts/smoke.sh --no-build # 复用已有构建产物
+# 环境变量：
+#   SMOKE_TIMEOUT=8  等待应用退出的秒数上限
+#   DISPLAY=:0       X 显示（WSLg 默认 :0）
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+BUILD=1
+[ "${1:-}" = "--no-build" ] && BUILD=0
+TIMEOUT="${SMOKE_TIMEOUT:-8}"
+
+OUT="$ROOT/tmp_linux"
+mkdir -p "$OUT"
+
+if [ "$BUILD" -eq 1 ]; then
+  "$ROOT/scripts/build.sh" >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
+fi
+
+if [ -z "${CANGJIE_HOME:-}" ]; then
+  for candidate in "$HOME"/cangjie/*/cangjie /usr/local/cangjie; do
+    if [ -x "$candidate/bin/cjc" ]; then CANGJIE_HOME="$candidate"; break; fi
+  done
+fi
+export CANGJIE_HOME
+export PATH="$CANGJIE_HOME/bin:$CANGJIE_HOME/tools/bin:$PATH"
+export LD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/linux_x86_64_cjnative${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+if [ -z "${DISPLAY:-}" ]; then
+  echo "[smoke] DISPLAY 为空：需要在 X 会话（WSLg 默认 :0）中运行" >&2
+  exit 1
+fi
+
+BIN="examples/counter/target/release/bin/main"
+if [ ! -x "$BIN" ]; then
+  echo "[smoke] 缺少 $BIN，先执行 scripts/build.sh" >&2
+  exit 1
+fi
+
+gcc -O2 -o "$OUT/xcap" native/src/test/x11_capture.c -lX11
+gcc -O2 -o "$OUT/xsend" native/src/test/x11_input.c -lX11
+gcc -O2 -Wall -I native/include -o "$OUT/frame_test" native/src/test/frame_test_x11.c \
+  -L native/cffi -lcw -lX11 -lfreetype -lpthread -lm
+
+# ---- 第一层：C 级 ABI 自检 ----
+ABI_LOG="$OUT/frame_test.log"
+if ! timeout 40 "$OUT/frame_test" >"$ABI_LOG" 2>&1; then
+  echo "[smoke] C 级 ABI 自检失败：" >&2
+  tail -20 "$ABI_LOG" >&2
+  exit 1
+fi
+if ! grep -q "frame_test_x11 PASSED" "$ABI_LOG"; then
+  echo "[smoke] ABI 自检未见 PASSED 标记：" >&2
+  tail -20 "$ABI_LOG" >&2
+  exit 1
+fi
+echo "[smoke] C 级 ABI 自检通过"
+
+# ---- 第二层：应用级（两条退出路径）----
+app_round() {
+  local mode="$1" shot="$2"
+  local log="$OUT/app-$mode.log"
+  "$BIN" >"$log" 2>&1 &
+  local app=$!
+  sleep 3
+  if ! kill -0 "$app" 2>/dev/null; then
+    echo "[smoke] ($mode) 应用启动后立即退出，日志：" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
+  "$OUT/xcap" cangwu "$OUT/$shot.ppm" >/dev/null
+  python3 scripts/ppm2png.py "$OUT/$shot.ppm" "$OUT/$shot.png" >/dev/null
+  local png_size
+  png_size=$(stat -c%s "$OUT/$shot.png")
+  if [ "$png_size" -lt 4000 ]; then
+    echo "[smoke] ($mode) 截图过小（${png_size}B），疑似空白窗口" >&2
+    kill "$app" 2>/dev/null || true
+    exit 1
+  fi
+  "$OUT/xsend" cangwu "$mode" >/dev/null
+  for _ in $(seq 1 $((TIMEOUT * 4))); do
+    kill -0 "$app" 2>/dev/null || break
+    sleep 0.25
+  done
+  if kill -0 "$app" 2>/dev/null; then
+    echo "[smoke] ($mode) ${TIMEOUT}s 内没有退出" >&2
+    kill "$app" 2>/dev/null || true
+    exit 1
+  fi
+  local rc=0
+  wait "$app" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "[smoke] ($mode) 退出码 $rc（期望 0），日志：" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
+  if ! grep -q "event loop exited with code 0" "$log"; then
+    echo "[smoke] ($mode) 日志未见正常退出标记，日志：" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
+  if ! grep -q "\[resize\]" "$log"; then
+    echo "[smoke] ($mode) 日志未见 resize 事件（事件链路未打通）" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
+  echo "[smoke] 退出路径 OK：$mode（截图 tmp_linux/$shot.png）"
+}
+
+app_round close smoke
+app_round ctrlq smoke-ctrlq
+
+echo "[smoke] OK：ABI 自检通过；首帧已绘制；WM_DELETE_WINDOW 与 Ctrl+Q 两条退出路径均退出码 0"

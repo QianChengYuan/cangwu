@@ -1,0 +1,16 @@
+[package]
+  cjc-version = "1.2.0"
+  name = "counter"
+  version = "0.1.0"
+  output-type = "executable"
+
+[dependencies]
+  cangwu = { path = "../.." }
+
+# 平台链接选项必须放在 [target.*]：cjpm 会把 package 级与 target 级 link-option 拼接，
+# 留在 [package] 里会让另一平台因找不到系统库而失败。
+[target.x86_64-w64-mingw32]
+  link-option = "-lgdi32 -limm32"
+
+[target.x86_64-unknown-linux-gnu]
+  link-option = "-lX11 -lfreetype -lpthread -lm"

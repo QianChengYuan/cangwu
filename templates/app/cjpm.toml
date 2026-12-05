@@ -1,0 +1,9 @@
+[package]
+  cjc-version = "1.2.0"
+  name = "__APP_NAME__"
+  version = "0.1.0"
+  output-type = "executable"
+  link-option = "-lgdi32 -limm32"
+
+[dependencies]
+  cangwu = { path = "__CANGWU_REL__" }
