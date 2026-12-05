@@ -189,7 +189,8 @@ public static class SmokeWin {
         if (Test-Path $err) { $errText = Get-Content $err -Raw }
 
         Assert "$label exit code 0" ($p.ExitCode -eq 0)
-        Assert "$label resize logged" ($text -match '\[resize\] 1000 x 750 \(logical 800\.000000 x 600\.000000\)')
+        # 物理尺寸随 DPI 变化（100% → 800x600，125% → 1000x750），逻辑尺寸恒为 800x600
+        Assert "$label resize logged" ($text -match '\[resize\] \d+ x \d+ \(logical 800\.000000 x 600\.000000\)')
         Assert "$label input focused" ($text -match '\[focus\] input #0')
         Assert "$label input typed" ($text -match '\[input\] len=2 caret=2 text=中文')
         Assert "$label input backspace" ($text -match '\[input\] len=1 caret=1 text=中')
