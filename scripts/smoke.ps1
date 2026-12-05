@@ -206,6 +206,11 @@ public static class SmokeWin {
     else { $list += @{ l = 'cpu'; b = '' } }
     # ---- 文本度量（与渲染后端无关，先跑） ----
 $exePath = Join-Path $root 'examples\counter\target\release\bin\main.exe'
+if (-not (Test-Path $exePath)) {
+    "二进制不存在，先执行 scripts\build.ps1（CI 上 smoke 不负责构建）"
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1')
+    if (-not (Test-Path $exePath)) { throw 'build.ps1 未产出 examples\counter\target\release\bin\main.exe' }
+}
 $mt = & $exePath --measure-test 2>&1 | Out-String
 $mh = [regex]::Match($mt, 'Hello 16px -> w=(\d+)')
 $mc = [regex]::Match($mt, '问候 16px -> w=(\d+)')

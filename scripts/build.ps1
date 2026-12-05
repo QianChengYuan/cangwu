@@ -14,19 +14,55 @@ Push-Location $root
 try {
     $home_ = $env:CANGJIE_HOME
     if (-not $home_) { $home_ = 'C:\CodeTools\cangjie\cangjie_1.2.0' }
-    $clang  = 'C:\Program Files\LLVM\bin\clang.exe'
-    $msys   = 'C:\msys64\ucrt64'
     $llvmAr = Join-Path $home_ 'third_party\llvm\bin\llvm-ar.exe'
     $cjpm   = Join-Path $home_ 'tools\bin\cjpm.exe'
 
-    foreach ($t in @($clang, $llvmAr, $cjpm)) {
+    # 编译器：优先本机 clang（MSVC 目标），CI 上只有 MSYS2 gcc 时退回 gcc。
+    $cc = $null
+    $ccKind = $null
+    $target = @()
+    $sys = @()
+    $clang = 'C:\Program Files\LLVM\bin\clang.exe'
+    if (Test-Path $clang) {
+        $cc = $clang
+        $ccKind = 'clang'
+        $target = @('--target=x86_64-w64-mingw32', '-fno-stack-protector')
+    } else {
+        $g = Get-Command gcc -ErrorAction SilentlyContinue
+        if ($g) {
+            $cc = $g.Source
+            $ccKind = 'gcc'
+            $target = @('-fno-stack-protector')
+        }
+    }
+    if (-not $cc) { throw 'missing C compiler: 需要 clang，或 PATH 中的 mingw gcc' }
+
+    if ($ccKind -eq 'clang') {
+        # clang 编 MSVC 目标需要 mingw-w64 头文件：先看常见安装位置，再从 PATH 里的 gcc 反推。
+        $mingwCandidates = @('C:\msys64\ucrt64')
+        if ($env:RUNNER_TEMP) { $mingwCandidates += (Join-Path $env:RUNNER_TEMP 'msys64\ucrt64') }
+        if ($env:MSYS2_LOCATION) { $mingwCandidates += (Join-Path $env:MSYS2_LOCATION 'ucrt64') }
+        $mingw = $mingwCandidates | Where-Object { Test-Path (Join-Path $_ 'include') } | Select-Object -First 1
+        if (-not $mingw) {
+            $g = Get-Command gcc -ErrorAction SilentlyContinue
+            if ($g) { $mingw = Split-Path (Split-Path (Split-Path $g.Source -Parent) -Parent) -Parent }
+        }
+        if (-not $mingw -or -not (Test-Path (Join-Path $mingw 'include'))) {
+            throw 'missing mingw headers: clang 编 MSVC 目标需要 MSYS2 UCRT64 的 include 目录'
+        }
+        $sys = @('-isystem', (Join-Path $mingw 'x86_64-w64-mingw32\include'), '-isystem', (Join-Path $mingw 'include'))
+    }
+
+    foreach ($t in @($llvmAr, $cjpm)) {
         if (-not (Test-Path $t)) { throw "missing build tool: $t" }
     }
-    if (-not (Test-Path (Join-Path $msys 'include'))) { throw "missing mingw headers under $msys" }
-    $clangVer = (& $clang --version | Select-Object -First 1)
-    "clang: $clangVer"
-    if ($clangVer -notmatch 'version (\d+)\.') { throw "无法识别 clang 版本: $clangVer" }
-    if ([int]$Matches[1] -lt 12) { throw "clang 版本过低（需 >= 12）: $clangVer" }
+    "C 编译器: $ccKind ($cc)"
+    if ($ccKind -eq 'clang') {
+        $clangVer = (& $cc --version | Select-Object -First 1)
+        "clang: $clangVer"
+        if ($clangVer -notmatch 'version (\d+)\.') { throw "无法识别 clang 版本: $clangVer" }
+        if ([int]$Matches[1] -lt 12) { throw "clang 版本过低（需 >= 12）: $clangVer" }
+    }
     $cjcExe = Join-Path $home_ 'bin\cjc.exe'
     if (Test-Path $cjcExe) {
         $cjcVer = (& $cjcExe --version 2>&1 | Select-Object -First 1)
@@ -45,7 +81,6 @@ try {
     if ($Clean) { Remove-Item native\build\* -Force -ErrorAction SilentlyContinue }
 
     $inc = @('-I', 'native\include', '-I', 'native\src\render')
-    $sys = @('-isystem', (Join-Path $msys 'x86_64-w64-mingw32\include'), '-isystem', (Join-Path $msys 'include'))
     $objs = @()
     foreach ($s in $srcs) {
         $need = $true
@@ -58,8 +93,8 @@ try {
         }
         if ($need) {
             "compile: $($s.src)"
-            & $clang --target=x86_64-w64-mingw32 -O2 -fno-stack-protector -DUNICODE -D_UNICODE @inc @sys -Wall -Wextra -c $s.src -o $s.obj
-            if ($LASTEXITCODE -ne 0) { throw "clang failed: $($s.src)" }
+            & $cc @target -O2 -DUNICODE -D_UNICODE @inc @sys -Wall -Wextra -c $s.src -o $s.obj
+            if ($LASTEXITCODE -ne 0) { throw "$ccKind 编译失败: $($s.src)" }
         }
         $objs += $s.obj
     }
@@ -83,14 +118,21 @@ try {
         & cmd /c "call `"$vcvars`" >nul && cl /nologo /c /utf-8 /EHsc /MT /DUNICODE /D_UNICODE /I native\include native\src\uia\cw_uia.cpp /Fobuild\cw_uia.obj && link /nologo /DLL /OUT:$uia build\cw_uia.obj uiautomationcore.lib ole32.lib oleaut32.lib user32.lib gdi32.lib" | Out-Null
         if (Test-Path $uia) { Copy-Item $uia target\release\bin\cw_uia.dll -Force }
     }
-    # 构建示例工程（框架以动态库形态被依赖）
+    # 构建示例工程（框架以库形态被依赖）
     Push-Location examples\counter
-    & $cjpm build 2>&1 | Out-Null
+    $exLog = & $cjpm build 2>&1 | Out-String
+    $exRc = $LASTEXITCODE
+    if ($exRc -ne 0) {
+        ($exLog -split "`n" | Select-Object -Last 20) | ForEach-Object { $_ }
+        throw 'cjpm build failed: examples\counter'
+    }
     $exBin = Join-Path (Get-Location) 'target\release\bin\'
     New-Item -ItemType Directory -Force $exBin | Out-Null
     Copy-Item ..\..\build\cw_skia.dll, ..\..\build\cw_uia.dll $exBin -Force -ErrorAction SilentlyContinue
+    $exe = Join-Path $exBin 'main.exe'
+    if (-not (Test-Path $exe)) { throw "missing example binary: $exe" }
     Pop-Location
-    "OK: examples\counter\target\release\bin\main.exe"
+    "OK: $exe"
 }
 finally { Pop-Location }
 

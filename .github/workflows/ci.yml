@@ -146,7 +146,7 @@ jobs:
           url-override: ${{ vars.CANGJIE_SDK_URL_WINDOWS }}
           sha-override: ${{ vars.CANGJIE_SDK_SHA_WINDOWS }}
 
-      - name: 构建并冒烟
+      - name: 构建（C 层 + cjpm + 示例）
         shell: pwsh
         run: |
           # MSYS2 由 setup-msys2 装在临时目录（不是 C:\msys64），用它的输出定位 ucrt64\bin
@@ -154,6 +154,12 @@ jobs:
           where.exe gcc
           cjc --version
           cjpm --version
+          pwsh -NoProfile -File scripts/build.ps1
+
+      - name: 冒烟
+        shell: pwsh
+        run: |
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
           pwsh -NoProfile -File scripts/smoke.ps1 -Backend cpu
         # 提示：Windows runner 是 session 0，创建可见窗口可能受限；
         # 若该作业不稳定，可改为 self-hosted runner 或去掉这个作业，只保留 native-windows。
