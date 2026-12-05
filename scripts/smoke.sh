@@ -28,7 +28,7 @@ OUT="$ROOT/tmp_linux"
 mkdir -p "$OUT"
 
 if [ "$BUILD" -eq 1 ]; then
-  "$ROOT/scripts/build.sh" >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
+  bash "$ROOT/scripts/build.sh" >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
 fi
 
 if [ -z "${CANGJIE_HOME:-}" ]; then

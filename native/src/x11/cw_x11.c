@@ -520,9 +520,21 @@ static cw_status clipboard_fetch_sync(cw_app* a, char* buf, size_t cap, size_t* 
     if (out_len) *out_len = 0;
     if (!a->dpy || !a->win) return CW_ERR_CLOSED;
 
+    /* 自己是 owner 时直接读缓存：本函数跑在 UI 线程上，向自己发 SelectionRequest
+       没人会处理（处理 SelectionRequest 的也是 UI 线程），会白等到超时。 */
+    if (XGetSelectionOwner(a->dpy, a->a_clipboard) == a->win) {
+        size_t need = strlen(a->clip_text);
+        if (out_len) *out_len = need;
+        if (cap == 0 || !buf) return CW_OK;
+        if (cap < need + 1) return CW_ERR_BUFFER;
+        memcpy(buf, a->clip_text, need + 1);
+        return CW_OK;
+    }
+
     Window req = XCreateSimpleWindow(a->dpy, a->win, -100, -100, 1, 1, 0, 0, 0);
     if (!req) return CW_ERR_PLATFORM;
 
+    int notified = 0;
     int got = 0;
     XConvertSelection(a->dpy, a->a_clipboard, a->a_utf8, a->a_prop, req, CurrentTime);
     XFlush(a->dpy);
@@ -533,6 +545,7 @@ static cw_status clipboard_fetch_sync(cw_app* a, char* buf, size_t cap, size_t* 
     memset(&notify, 0, sizeof(notify));
     while (now_ns() < deadline) {
         if (XCheckIfEvent(a->dpy, &notify, is_our_selection_notify, (XPointer)&req)) {
+            notified = 1;
             got = (notify.xselection.property != None);
             break;
         }
@@ -545,7 +558,12 @@ static cw_status clipboard_fetch_sync(cw_app* a, char* buf, size_t cap, size_t* 
     }
 
     cw_status rc = CW_ERR_TIMEOUT;
-    if (got) {
+    if (notified && !got) {
+        /* 没有 selection owner（空剪贴板/无剪贴板管理器），或对方拒绝本次转换：
+           这属于「剪贴板为空」的正常情况，不是错误——与 Win32 侧空剪贴板返回 OK 对齐。 */
+        rc = CW_OK;
+        if (out_len) *out_len = 0;
+    } else if (got) {
         Atom type = None;
         int format = 0;
         unsigned long nitems = 0, after = 0;

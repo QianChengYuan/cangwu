@@ -132,6 +132,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: UCRT64
           update: true
@@ -148,7 +149,9 @@ jobs:
       - name: 构建并冒烟
         shell: pwsh
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          # MSYS2 由 setup-msys2 装在临时目录（不是 C:\msys64），用它的输出定位 ucrt64\bin
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
+          where.exe gcc
           cjc --version
           cjpm --version
           pwsh -NoProfile -File scripts/smoke.ps1 -Backend cpu
