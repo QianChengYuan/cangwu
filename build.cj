@@ -176,6 +176,25 @@ func runGcc(gccDir: String, args: ArrayList<String>, label: String): Int64 {
     return code
 }
 
+// 在 PATH 里解析可执行文件的绝对路径（gcc 有时只以裸名返回，随后拼 .\gcc.exe 会失败）
+func whereExe(name: String): ?String {
+    let (code, out, _) = if (isWindows()) {
+        executeWithOutput("cmd", ["/c", "where " + name])
+    } else {
+        executeWithOutput("sh", ["-c", "command -v " + name])
+    }
+    if (code != 0) {
+        return None
+    }
+    for (line in String.fromUtf8(out).split("\n")) {
+        let text = line.trimAscii()
+        if (text.size > 0) {
+            return Some(text)
+        }
+    }
+    return None
+}
+
 func findGcc(): ?String {
     let candidates: Array<String> = [
         "C:\\msys64\\ucrt64\\bin\\gcc.exe",
@@ -192,7 +211,11 @@ func findGcc(): ?String {
     }
     let (code, _, _) = executeWithOutput("gcc", ["--version"])
     if (code == 0) {
-        return Some("gcc")
+        // 只拿到裸名时用 where 补全路径（CI 上 C:\msys64 不存在，走的就是这条路）
+        match (whereExe("gcc")) {
+            case Some(path) => return Some(path)
+            case None => return Some("gcc")
+        }
     }
     return None
 }
@@ -200,7 +223,10 @@ func findGcc(): ?String {
 func findClang(): ?String {
     let (code, _, _) = executeWithOutput("clang", ["--version"])
     if (code == 0) {
-        return Some("clang")
+        match (whereExe("clang")) {
+            case Some(path) => return Some(path)
+            case None => return Some("clang")
+        }
     }
     return None
 }
@@ -400,14 +426,21 @@ func compileFlags(): ArrayList<String> {
 
 func buildWithGcc(gcc: String): Int64 {
     println("[cangwu] 使用 C 编译器：${gcc}")
-    let dir = if (gcc.contains("\\")) { dirOf(gcc) } else { "." }
+    // 裸名（PATH 里的 gcc，如 CI 的 D:\a\_temp\msys64\ucrt64\bin）直接用，不要拼 .\gcc.exe
+    let bare = !(gcc.contains("\\") || gcc.contains("/"))
+    let dir = if (bare) { "" } else { dirOf(gcc) }
     var index: Int64 = 0
     for (source in SOURCES) {
         let flags = compileFlags()
         flags.add(source)
         flags.add("-o")
         flags.add(OBJECTS[index])
-        if (runGcc(dir, flags, "C 编译") != 0) {
+        let code = if (bare) {
+            runDirect(gcc, flags, "C 编译")
+        } else {
+            runGcc(dir, flags, "C 编译")
+        }
+        if (code != 0) {
             println("[cangwu] C 编译失败：${source}")
             return 1
         }
@@ -419,13 +452,14 @@ func buildWithGcc(gcc: String): Int64 {
     for (obj in OBJECTS) {
         arArgs.add(obj)
     }
-    let arLine = "set PATH=" + dir + ";%PATH%&& " + dir + "\\ar.exe " + joinArgs(arArgs)
-    let (code, _, _) = executeWithOutput("cmd", ["/c", arLine])
+    let arExe = if (bare) { "ar" } else { dir + "\\ar.exe" }
+    let prefix = if (bare) { "" } else { "set PATH=" + dir + ";%PATH%&& " }
+    let (code, _, _) = executeWithOutput("cmd", ["/c", prefix + arExe + " " + joinArgs(arArgs)])
     if (code != 0) {
-        println("[cangwu] 静态库打包失败：${dir}\\ar.exe")
+        println("[cangwu] 静态库打包失败：${arExe}")
         return 1
     }
-    let (listCode, listOut, _) = executeWithOutput("cmd", ["/c", "set PATH=" + dir + ";%PATH%&& " + dir + "\\ar.exe t " + LIB])
+    let (listCode, listOut, _) = executeWithOutput("cmd", ["/c", prefix + arExe + " t " + LIB])
     if (listCode != 0 || !verifyMembers(String.fromUtf8(listOut), OBJECTS, LINUX_OBJECTS, "Windows")) {
         return 1
     }
