@@ -136,6 +136,11 @@ CW_API cw_status CW_CALL cw_frame_text(uint64_t app, uint32_t slot,
 CW_API cw_status CW_CALL cw_display_scale(uint64_t app, float* out_scale);         /* 不影响性能 */
 /* 剪贴板（仅回调内）：cap=0 时只写 *out_len 所需长度并返回 OK；cap 不足返回 CW_ERR_BUFFER 并写 *out_len */
 CW_API cw_status CW_CALL cw_clipboard_get(char* buf, size_t cap, size_t* out_len);
+/* 剪贴板写入（UTF-8，len 为字节数，传 0 时按 NUL 结尾计算；空内容等价于清空）。
+ * 可在任意线程调用。X11 需要 UI 线程才能成为 selection owner，因此内部会把内容暂存
+ * 并投递命令：返回 CW_OK 表示已排入队列，实际生效在下一轮事件分发（异步）；
+ * Win32 直接在本线程写系统剪贴板。 */
+CW_API cw_status CW_CALL cw_clipboard_set(const char* utf8, size_t len);
 CW_API void      CW_CALL cw_app_destroy(uint64_t app);
 CW_API cw_status CW_CALL cw_last_error(char* buf, size_t cap);
 

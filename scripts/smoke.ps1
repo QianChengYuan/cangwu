@@ -234,6 +234,11 @@ $mc = [regex]::Match($mt, '问候 16px -> w=(\d+)')
 Assert "measure ascii plausible" ($mh.Success -and [int]$mh.Groups[1].Value -ge 34 -and [int]$mh.Groups[1].Value -le 44)
 Assert "measure cjk plausible" ($mc.Success -and [int]$mc.Groups[1].Value -ge 28 -and [int]$mc.Groups[1].Value -le 36)
 
+# ---- 剪贴板闭环：App API 跨进程 set → get ----
+$ctOut = & $exePath --clipboard-test 2>&1 | Out-String
+$ctCode = $LASTEXITCODE
+Assert "clipboard roundtrip (App API)" ($ctCode -eq 0 -and $ctOut -match '\[clipboard-test\] match=true')
+
 foreach ($b in $list) { Run-One $b.l $b.b }
     Remove-Item Env:CW_BACKEND -ErrorAction SilentlyContinue
 

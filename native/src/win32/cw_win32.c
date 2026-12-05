@@ -120,6 +120,36 @@ static int to_wide(const char* utf8, wchar_t* out, size_t cap)
     return 1;
 }
 
+/* 把 UTF-8 文本写入系统剪贴板（CF_UNICODETEXT）。空串表示清空。
+ * 剪贴板可能被别的进程短暂占用，所以 OpenClipboard 重试几次；失败静默降级，
+ * 不把错误抛回仓颉侧（复制失败不应打断界面操作）。 */
+static void write_clipboard_utf8(const char* utf8)
+{
+    int tries = 0;
+    while (!OpenClipboard(g_app.hwnd)) {
+        if (++tries > 5) return;
+        Sleep(10);
+    }
+    EmptyClipboard();
+    if (utf8 && utf8[0]) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+        if (n > 0) {
+            HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)n * sizeof(wchar_t));
+            if (h) {
+                wchar_t* p = (wchar_t*)GlobalLock(h);
+                if (p && MultiByteToWideChar(CP_UTF8, 0, utf8, -1, p, n) == n) {
+                    GlobalUnlock(h);
+                    SetClipboardData(CF_UNICODETEXT, h);
+                } else {
+                    GlobalUnlock(h);
+                    GlobalFree(h);
+                }
+            }
+        }
+    }
+    CloseClipboard();
+}
+
 static int queue_push(cw_app* a, const cw_event* ev)
 {
     if (!ev || ev->size < (uint32_t)sizeof(cw_event)) return CW_ERR_INVALID;
@@ -257,8 +287,11 @@ static void drain_commands(cw_app* a)
     case CW_CMD_SET_CURSOR:
         if (a->hwnd) SetCursor(LoadCursorW(NULL, arg == 1 ? IDC_HAND : IDC_ARROW));
         break;
-    case CW_CMD_CLIPBOARD_SET:
-        break; /* 未实现（无 UTF-8 → CF_UNICODETEXT 接口），需核对后再补 */
+    case CW_CMD_CLIPBOARD_SET: {
+        const char* s = (const char*)(uintptr_t)arg;
+        if (s) write_clipboard_utf8(s);
+        break;
+    }
     case CW_CMD_IME_PREEDIT:
         /* Win32 的组合输入由系统输入法窗口负责（WM_IME_*），不需要界面内联预编辑：
          * 这里接受命令以保持 ABI 一致，开或关都不改变行为。 */
@@ -370,6 +403,22 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         return 0;
+    case WM_GETMINMAXINFO: {
+        /* 最小客户区 320x240 DIP：拖到极小尺寸时布局会算出 0 宽，仓颉侧 acquireFrame
+         * 还会白等 40 次重试；这里直接让窗口管理器限制下限。 */
+        MINMAXINFO* mmi = (MINMAXINFO*)lp;
+        int minw = (int)(320.0f * (a->scale > 0.0f ? a->scale : 1.0f));
+        int minh = (int)(240.0f * (a->scale > 0.0f ? a->scale : 1.0f));
+        RECT r;
+        r.left = 0;
+        r.top = 0;
+        r.right = minw;
+        r.bottom = minh;
+        AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), FALSE, 0);
+        mmi->ptMinTrackSize.x = r.right - r.left;
+        mmi->ptMinTrackSize.y = r.bottom - r.top;
+        return 0;
+    }
     case WM_DPICHANGED: {
         UINT dpi = HIWORD(wp);
         a->scale = (float)dpi / 96.0f;
@@ -835,9 +884,9 @@ CW_API cw_status CW_CALL cw_clipboard_get(char* buf, size_t cap, size_t* out_len
     if (!OpenClipboard(a->hwnd)) { set_error("OpenClipboard failed"); return CW_ERR_PLATFORM; }
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (!h) {
+        /* 空剪贴板：与 X11 侧语义对齐（CW_OK + 长度 0），不当作平台错误 */
         CloseClipboard();
-        set_error("no CF_UNICODETEXT on clipboard");
-        return CW_ERR_PLATFORM;
+        return CW_OK;
     }
     LPCWSTR w = (LPCWSTR)GlobalLock(h);
     if (!w) {
@@ -866,6 +915,19 @@ CW_API cw_status CW_CALL cw_clipboard_get(char* buf, size_t cap, size_t* out_len
     WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, (int)cap, NULL, NULL);
     GlobalUnlock(h);
     CloseClipboard();
+    return CW_OK;
+}
+
+CW_API cw_status CW_CALL cw_clipboard_set(const char* utf8, size_t len)
+{
+    CW_CLOSED_GUARD();
+    char tmp[4096];
+    size_t n = utf8 ? strlen(utf8) : 0;
+    if (len > 0 && len < n) n = len;          /* 允许写入含 '\0' 前缀的更长缓冲 */
+    if (n > sizeof(tmp) - 1) n = sizeof(tmp) - 1;
+    if (n > 0) memcpy(tmp, utf8, n);
+    tmp[n] = '\0';
+    write_clipboard_utf8(tmp);
     return CW_OK;
 }
 

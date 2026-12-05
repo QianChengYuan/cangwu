@@ -70,7 +70,21 @@ if ! grep -q "frame_test_x11 PASSED" "$ABI_LOG"; then
 fi
 echo "[smoke] C 级 ABI 自检通过"
 
-# ---- 第二层：应用级（两条退出路径）----
+# ---- 剪贴板闭环：App API 跨进程 set → get ----
+CLIP_LOG="$OUT/clipboard.log"
+if ! timeout 30 "$BIN" --clipboard-test >"$CLIP_LOG" 2>&1; then
+  echo "[smoke] 剪贴板闭环失败：" >&2
+  tail -20 "$CLIP_LOG" >&2
+  exit 1
+fi
+if ! grep -q "match=true" "$CLIP_LOG"; then
+  echo "[smoke] 剪贴板往返内容不一致：" >&2
+  tail -20 "$CLIP_LOG" >&2
+  exit 1
+fi
+echo "[smoke] 剪贴板闭环通过（App API set → get）"
+
+# ---- 应用级（两条退出路径）----
 app_round() {
   local mode="$1" shot="$2"
   local log="$OUT/app-$mode.log"

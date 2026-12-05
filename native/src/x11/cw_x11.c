@@ -130,6 +130,12 @@ typedef struct cw_app {
 static cw_app g_app;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 
+/* 剪贴板写入的暂存区：cw_clipboard_set 可能来自任意线程（渲染线程/用户线程），
+ * 而成为 selection owner 必须由 UI 线程做，所以先存这里再投递
+ * CW_CMD_CLIPBOARD_SET(arg=0)，由 drain_commands 设 owner。 */
+static pthread_mutex_t g_pending_clip_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_pending_clip[4096];
+
 static void app_once_init(void)
 {
     memset(&g_app, 0, sizeof(g_app));
@@ -888,12 +894,19 @@ static void drain_commands(cw_app* a)
             apply_cursor(a, arg);
             break;
         case CW_CMD_CLIPBOARD_SET: {
+            /* arg 非 0：老路径（调用方给的 C 字符串，必须在 drain 前保持有效）；
+             * arg 为 0：cw_clipboard_set 走的异步路径，内容在 g_pending_clip。 */
+            char tmp[4096];
             const char* s = (const char*)(uintptr_t)arg;
-            if (s) {
-                snprintf(a->clip_text, sizeof(a->clip_text), "%s", s);
-                XSetSelectionOwner(a->dpy, a->a_clipboard, a->win, CurrentTime);
-                XFlush(a->dpy);
+            if (!s) {
+                pthread_mutex_lock(&g_pending_clip_mu);
+                snprintf(tmp, sizeof(tmp), "%s", g_pending_clip);
+                pthread_mutex_unlock(&g_pending_clip_mu);
+                s = tmp;
             }
+            snprintf(a->clip_text, sizeof(a->clip_text), "%s", s);
+            XSetSelectionOwner(a->dpy, a->a_clipboard, a->win, CurrentTime);
+            XFlush(a->dpy);
             break;
         }
         case CW_CMD_IME_PREEDIT: {
@@ -1015,15 +1028,26 @@ static int open_window(cw_app* a)
     hint.res_class = (char*)"Cangwu";
     XSetClassHint(a->dpy, a->win, &hint);
 
-    /* 尺寸约束：resizable=0 时固定窗口大小 */
-    if (!a->resizable) {
+    /* 尺寸约束：最小 320x240 DIP（避免极小尺寸时布局算出 0 宽、acquireFrame 白等重试）；
+     * resizable=0 时再额外固定窗口大小。 */
+    {
         XSizeHints* sh = XAllocSizeHints();
         if (sh) {
-            sh->flags = PMinSize | PMaxSize | PBaseSize;
-            sh->min_width = sh->max_width = pw;
-            sh->min_height = sh->max_height = ph;
-            sh->base_width = pw;
-            sh->base_height = ph;
+            int32_t minw = (int32_t)(320.0 * (a->scale > 0.0 ? a->scale : 1.0));
+            int32_t minh = (int32_t)(240.0 * (a->scale > 0.0 ? a->scale : 1.0));
+            if (!a->resizable) {
+                sh->flags = PMinSize | PMaxSize | PBaseSize;
+                sh->min_width = sh->max_width = pw;
+                sh->min_height = sh->max_height = ph;
+                sh->base_width = pw;
+                sh->base_height = ph;
+            } else {
+                sh->flags = PMinSize | PBaseSize;
+                sh->min_width = minw;
+                sh->min_height = minh;
+                sh->base_width = 0;
+                sh->base_height = 0;
+            }
             XSetWMNormalHints(a->dpy, a->win, sh);
             XFree(sh);
         }
@@ -1350,6 +1374,29 @@ CW_API cw_status CW_CALL cw_clipboard_get(char* buf, size_t cap, size_t* out_len
         return clipboard_fetch_sync(a, buf, cap, out_len);
     }
     return clipboard_request(a, buf, cap, out_len);
+}
+
+CW_API cw_status CW_CALL cw_clipboard_set(const char* utf8, size_t len)
+{
+    cw_app* a = &g_app;
+    if (a->state != CW_ST_RUNNING && a->state != CW_ST_CLOSING) return closed_status();
+
+    size_t n = utf8 ? strlen(utf8) : 0;
+    if (len > 0 && len < n) n = len;
+    if (n > sizeof(g_pending_clip) - 1) n = sizeof(g_pending_clip) - 1;
+
+    pthread_mutex_lock(&g_pending_clip_mu);
+    if (n > 0) memcpy(g_pending_clip, utf8, n);
+    g_pending_clip[n] = '\0';
+    pthread_mutex_unlock(&g_pending_clip_mu);
+
+    cw_status st = cw_app_post_cmd((uint64_t)(uintptr_t)a, CW_CMD_CLIPBOARD_SET, 0);
+    if (st != CW_OK) {
+        /* 命令槽被占：内容已留在暂存区，下一次成功的 CLIPBOARD_SET 才会生效，
+         * 这里如实返回 BUSY，调用方可以重试。 */
+        return st == CW_ERR_QUEUE_FULL ? CW_ERR_BUSY : st;
+    }
+    return CW_OK;
 }
 
 CW_API void CW_CALL cw_app_destroy(uint64_t app)

@@ -76,6 +76,7 @@ foreign func cw_frame_text(app: UInt64, slot: UInt32, x: Int32, y: Int32, px: In
 foreign func cw_frame_fill_rect(app: UInt64, slot: UInt32, x: Int32, y: Int32, w: Int32, h: Int32,
                                 color: UInt32): Int32
 foreign func cw_clipboard_get(buf: CPointer<UInt8>, cap: UIntNative, outLen: CPointer<UIntNative>): Int32
+foreign func cw_clipboard_set(utf8: CPointer<UInt8>, len: UIntNative): Int32
 foreign func cw_last_error(buf: CPointer<UInt8>, cap: UIntNative): Int32
 
 /* ---- 事件处理登记表（token -> handler），trampoline 与 App 之间唯一共享状态 ---- */
@@ -229,8 +230,43 @@ public func measureTextC(text: String, px: Int32): Int32 {
     return w
 }
 
-public func displayScale(app: UInt64): Float32 {
-    var s: Float32 = 1.0
+/* 读取系统剪贴板（UTF-8）。空剪贴板或平台不可用时返回 ""。 */
+public func clipboardText(): String {
+    var need: UIntNative = 0
+    let st0 = unsafe { cw_clipboard_get(CPointer<UInt8>(), 0, inout need) }
+    if (st0 != 0 || need == 0) {
+        return ""
+    }
+    let cap = need + 1
+    let buf = unsafe { LibC.malloc<UInt8>(count: Int64(cap)) }
+    if (buf.isNull()) {
+        return ""
+    }
+    var got: UIntNative = 0
+    let rc = unsafe { cw_clipboard_get(buf, cap, inout got) }
+    if (rc != 0 || got == 0) {
+        unsafe { LibC.free(buf) }
+        return ""
+    }
+    let bytes = ArrayList<UInt8>()
+    var i: Int64 = 0
+    while (i < Int64(got)) {
+        bytes.add(unsafe { buf.read(i) })
+        i++
+    }
+    unsafe { LibC.free(buf) }
+    return String.fromUtf8(bytes.toArray())
+}
+
+/* 写入系统剪贴板（UTF-8）。X11 侧异步生效（下一轮事件分发），Win32 立即生效。 */
+public func setClipboardText(text: String): Int32 {
+    let cs = unsafe { LibC.mallocCString(text) }
+    let st = unsafe { cw_clipboard_set(cs.getChars(), 0) }
+    unsafe { LibC.free(cs) }
+    return st
+}
+
+public func displayScale(app: UInt64): Float32 {    var s: Float32 = 1.0
     statusOrThrow(unsafe { cw_display_scale(app, inout s) })
     return s
 }

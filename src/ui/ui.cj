@@ -6,6 +6,7 @@ import std.collection.*
 import std.collection.concurrent.*
 import std.env.getVariable
 import std.sync.*
+import std.time.DateTime
 
 /*
  * cangwu.ui —— 组件层（Phase 1：Element 树 + 手写 builder + 布局 + 命中测试）
@@ -24,6 +25,20 @@ class InputLine {
         this.start = start
         this.text = text
         this.width = width
+    }
+}
+
+/* 输入框的编辑快照：按字符分解的文本 + 光标/锚点，用于撤销/重做。
+ * 直接存 ArrayList<String> 的副本，恢复时整体替换，避免逐字 diff。 */
+class EditState {
+    let chars: ArrayList<String>
+    let caret: Int32
+    let anchor: Int32
+
+    init(chars: ArrayList<String>, caret: Int32, anchor: Int32) {
+        this.chars = chars
+        this.caret = caret
+        this.anchor = anchor
     }
 }
 
@@ -68,6 +83,15 @@ public class App {
     /** 模态视图是否打开（MVP 用全窗口模态页模拟对话框） */
     private var modalOpen: Bool = false
     private var anchor: Int32 = 0
+    /* 编辑历史（Ctrl+Z / Ctrl+Y）；快照在每次改动前压入，最多保留 100 步 */
+    private var undoStack: ArrayList<EditState> = ArrayList<EditState>()
+    private var redoStack: ArrayList<EditState> = ArrayList<EditState>()
+    /* 光标闪烁：只在输入框获得焦点时切换，靠局部重绘而不是整帧 */
+    private var caretOn: Bool = true
+    /* 双击选词：记录上次按下时间与位置（毫秒 + DIP 坐标） */
+    private var lastClickMs: Int64 = 0
+    private var lastClickX: Float32 = 0.0
+    private var lastClickY: Float32 = 0.0
 
     /* 渲染线程与尺寸快照（C UI 线程写、渲染线程读，统一在 sizeLock 下） */
     private let renderQ = LinkedBlockingQueue<RenderJob>(4)
@@ -77,6 +101,7 @@ public class App {
     private var renderScale: Float32 = 1.0
     private let rendererDone = AtomicBool(false)
     private var renderer: Option<Future<Unit>> = None
+    private var blinker: Option<Future<Unit>> = None
 
     private var pressedX: Float32 = -1.0
     private var pressedY: Float32 = -1.0
@@ -96,6 +121,7 @@ public class App {
             case None => false
         }
         this.renderer = Some(spawn { this.renderLoop() })
+        this.blinker = Some(spawn { this.blinkLoop() })
         // C 建窗时已投递过 resize，但那时 handler 尚未注册；主动投递一次 Redraw 补首帧
         postRedraw(this.token)
     }
@@ -215,7 +241,19 @@ public class App {
                         this.focusIdx = this.focusableIndex(nodes, this.pressedIdx)
                         println("[focus] input #${this.focusIdx}")
                         if (node.kind == 3) {
-                            this.setCaretAt(node.x, node.y, x, y)
+                            /* 双击（400ms 内、位移 < 6 DIP）选中整词，否则只定位光标 */
+                            let now = this.nowMs()
+                            let dbl = (now - this.lastClickMs) <= 400 &&
+                                (if (x > this.lastClickX) { x - this.lastClickX } else { this.lastClickX - x }) < 6.0 &&
+                                (if (y > this.lastClickY) { y - this.lastClickY } else { this.lastClickY - y }) < 6.0
+                            this.lastClickMs = now
+                            this.lastClickX = x
+                            this.lastClickY = y
+                            if (dbl) {
+                                this.selectWordAt(node.x, node.y, x, y)
+                            } else {
+                                this.setCaretAt(node.x, node.y, x, y)
+                            }
                         }
                         this.requestRedraw()
                     }
@@ -260,8 +298,10 @@ public class App {
                 println("[text] codepoint=${e.a}")
                 if (this.focusIsInput()) {
                     if (e.a == 8) {
+                        this.snapshot()
                         this.deleteBackward()
                     } else if (e.a >= 32) {
+                        this.snapshot()
                         this.insertText(codepointToString(e.a))
                     }
                     this.preedit.clear()
@@ -308,7 +348,18 @@ public class App {
             return
         }
         if (this.focusIsInput()) {
-            if (vk == 13) { this.insertText("\n"); this.requestRedraw(); return }
+            /* 剪贴板与撤销重做：X11 与 Win32 的 VK 值一致（C/X/V/Z/Y/A） */
+            if (ctrl && vk == 67) { this.copySelection(); return }
+            if (ctrl && vk == 88) { this.cutSelection(); return }
+            if (ctrl && vk == 86) { this.paste(); return }
+            if (ctrl && vk == 90) { this.undo(); return }
+            if (ctrl && vk == 89) { this.redo(); return }
+            if (vk == 13) {
+                this.snapshot()
+                this.insertText("\n")
+                this.requestRedraw()
+                return
+            }
             if (vk == 38) { this.moveCaretLine(-1, shift); return }
             if (vk == 40) { this.moveCaretLine(1, shift); return }
             if (vk == 37) { this.moveCaret(-1, shift); return }
@@ -507,8 +558,222 @@ public class App {
         return out
     }
 
+    /* ---- 剪贴板 / 撤销重做 / 双击选词 / 光标闪烁 ---- */
+
+    private func nowMs(): Int64 {
+        return DateTime.now().toUnixTimeStamp().toMilliseconds()
+    }
+
+    /* 改动前压快照；重做栈随之失效。最多保留 100 步，防止长文本编辑吃内存。 */
+    private func snapshot(): Unit {
+        let copy = ArrayList<String>()
+        for (ch in this.typed) {
+            copy.add(ch)
+        }
+        this.undoStack.add(EditState(copy, this.caret, this.anchor))
+        if (this.undoStack.size > 100) {
+            this.undoStack.remove(at: 0)
+        }
+        this.redoStack.clear()
+    }
+
+    private func applyState(s: EditState): Unit {
+        let copy = ArrayList<String>()
+        for (ch in s.chars) {
+            copy.add(ch)
+        }
+        this.typed = copy
+        this.caret = s.caret
+        this.anchor = s.anchor
+        this.ensureCaretVisible()
+        this.requestRedraw()
+    }
+
+    private func undo(): Unit {
+        if (this.undoStack.isEmpty()) {
+            println("[undo] empty")
+            return
+        }
+        let copy = ArrayList<String>()
+        for (ch in this.typed) {
+            copy.add(ch)
+        }
+        this.redoStack.add(EditState(copy, this.caret, this.anchor))
+        let s = this.undoStack.remove(at: this.undoStack.size - 1)
+        this.applyState(s)
+        println("[undo] len=${this.typed.size} caret=${this.caret}")
+    }
+
+    private func redo(): Unit {
+        if (this.redoStack.isEmpty()) {
+            println("[redo] empty")
+            return
+        }
+        let copy = ArrayList<String>()
+        for (ch in this.typed) {
+            copy.add(ch)
+        }
+        this.undoStack.add(EditState(copy, this.caret, this.anchor))
+        let s = this.redoStack.remove(at: this.redoStack.size - 1)
+        this.applyState(s)
+        println("[redo] len=${this.typed.size} caret=${this.caret}")
+    }
+
+    private func selectedText(): String {
+        let a = if (this.anchor < this.caret) { this.anchor } else { this.caret }
+        let b = if (this.anchor < this.caret) { this.caret } else { this.anchor }
+        var s = ""
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (i >= a && i < b) {
+                s = s + ch
+            }
+            i++
+        }
+        return s
+    }
+
+    private func copySelection(): Unit {
+        let s = this.selectedText()
+        if (s.isEmpty()) {
+            println("[clipboard] copy skipped (no selection)")
+            return
+        }
+        let st = setClipboardText(s)
+        println("[clipboard] copy len=${s.size} st=${st}")
+    }
+
+    private func cutSelection(): Unit {
+        if (this.caret == this.anchor) {
+            println("[clipboard] cut skipped (no selection)")
+            return
+        }
+        this.copySelection()
+        this.snapshot()
+        this.removeSelection()
+        this.requestRedraw()
+        println("[clipboard] cut done len=${this.typed.size} caret=${this.caret}")
+    }
+
+    private func paste(): Unit {
+        let s = clipboardText()
+        if (s.isEmpty()) {
+            println("[clipboard] paste empty")
+            return
+        }
+        this.snapshot()
+        this.insertText(s)
+        this.requestRedraw()
+        println("[clipboard] paste len=${s.size} now=${this.typed.size} caret=${this.caret}")
+    }
+
+    private func isWordChar(ch: String): Bool {
+        if (ch.isEmpty()) {
+            return false
+        }
+        let b = ch[0]
+        if (b >= 0x80) { return true }               /* 非 ASCII：中文等按整字成词 */
+        if (b <= 0x20) { return false }              /* 空白/控制字符 */
+        if (b >= 0x30 && b <= 0x39) { return true }  /* 0-9 */
+        if (b >= 0x41 && b <= 0x5A) { return true }  /* A-Z */
+        if (b >= 0x61 && b <= 0x7A) { return true }  /* a-z */
+        return b == 0x5F                             /* _ */
+    }
+
+    /* 双击选词：先按位置定位光标，再向两侧扩展到词边界 */
+    private func selectWordAt(nodeX: Int32, nodeY: Int32, x: Float32, y: Float32): Unit {
+        this.setCaretAt(nodeX, nodeY, x, y)
+        let n: Int32 = Int32(this.typed.size)
+        if (n == 0) {
+            return
+        }
+        var i = this.caret
+        if (i >= n) { i = n - 1 }
+        if (i < 0) { i = 0 }
+        if (!this.isWordChar(this.typed[Int64(i)])) {
+            this.anchor = i
+            this.caret = i + 1
+            this.requestRedraw()
+            return
+        }
+        var a = i
+        while (a > 0 && this.isWordChar(this.typed[Int64(a - 1)])) {
+            a--
+        }
+        var b = i + 1
+        while (b < n && this.isWordChar(this.typed[Int64(b)])) {
+            b++
+        }
+        this.anchor = a
+        this.caret = b
+        println("[select] word [${a}, ${b}) = ${this.selectedText()}")
+        this.requestRedraw()
+    }
+
+    /* 光标闪烁：只在输入框有焦点时切换；用局部重绘而不是整帧重画 */
+    private func blinkLoop(): Unit {
+        while (!this.closed.load()) {
+            sleep(Duration.millisecond * 530)
+            if (this.closed.load()) {
+                break
+            }
+            if (this.focusIsInput()) {
+                this.caretOn = !this.caretOn
+                let (rx, ry, rw, rh) = this.inputRectDip()
+                if (rw > 0.0 && rh > 0.0) {
+                    this.requestRedrawRect(rx, ry, rw, rh)
+                } else {
+                    this.requestRedraw()
+                }
+            } else if (!this.caretOn) {
+                this.caretOn = true
+            }
+        }
+    }
+
+    /* 输入框在 DIP 坐标下的矩形（光标闪烁的重绘范围） */
+    private func inputRectDip(): (Float32, Float32, Float32, Float32) {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w2, s2) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        let logicalW = if (s2 > 0.0) { Float64(w2) / Float64(s2) } else { Float64(w2) }
+        layoutTree(this.view(), 24, 24, logicalW, nodes)
+        for (n in nodes) {
+            if (n.kind == 3) {
+                return (Float32(n.x), Float32(n.y), Float32(n.width), Float32(n.height))
+            }
+        }
+        return (0.0, 0.0, 0.0, 0.0)
+    }
+
     private func insertText(text: String): Unit {
-        this.replaceSelectionWith(text)
+        /* 逐字符插入（每个元素一个字符），这样 caret/anchor 是「字符下标」，
+         * 粘贴多字文本时不会把整串塞进一个元素导致后续删除/选择错位。 */
+        this.removeSelection()
+        let n = ArrayList<String>()
+        var cnt: Int32 = 0
+        var inserted = false
+        var i: Int32 = 0
+        for (ch in this.typed) {
+            if (!inserted && i == this.caret) {
+                for (r in text.runes()) {
+                    n.add(String(r))
+                    cnt++
+                }
+                inserted = true
+            }
+            n.add(ch)
+            i++
+        }
+        if (!inserted) {
+            for (r in text.runes()) {
+                n.add(String(r))
+                cnt++
+            }
+        }
+        this.typed = n
+        this.caret = this.caret + cnt
+        this.anchor = this.caret
         this.ensureCaretVisible()
     }
 
@@ -624,6 +889,12 @@ public class App {
     }
 
     private func onResize(e: CwEvent): Unit {
+        if (e.a < 1 || e.b < 1) {
+            /* 极小的中间态（拖动窗口边缘时会出现）：忽略，避免布局算出 0 宽
+             * 后 acquireFrame 白等 40 次重试。 */
+            println("[resize] ignored degenerate ${e.a} x ${e.b}")
+            return
+        }
         this.sizeLock.lock()
         try {
             this.renderW = e.a
@@ -952,7 +1223,7 @@ public class App {
                             }
                         }
                     }
-                    if (this.focusIsInput()) {
+                    if (this.focusIsInput() && this.caretOn) {
                         let cl3 = this.caretLine(lines3)
                         if (cl3 >= first3 && cl3 < last3) {
                             let ln3 = lines3[Int64(cl3)]
@@ -1050,6 +1321,17 @@ public class App {
 
     public func imePreeditEnabled(): Bool {
         return this.preeditEnabled
+    }
+
+    /* 写入系统剪贴板（UTF-8）。X11 侧在下一轮事件分发生效，Win32 立即生效。 */
+    public func copyToClipboard(text: String): Unit {
+        let st = setClipboardText(text)
+        println("[clipboard] set len=${text.size} st=${st}")
+    }
+
+    /* 读取系统剪贴板；空剪贴板或平台不可用时返回 ""。 */
+    public func clipboardString(): String {
+        return clipboardText()
     }
 
     /* 请求重绘：投递 Redraw 事件（任意线程），C UI 线程处理时回调 render */

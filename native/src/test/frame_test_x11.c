@@ -95,6 +95,7 @@ int main(void)
     /* 剪贴板：先由本进程充当 owner。CI 的 Xvfb 没有剪贴板管理器，
        不能假设系统剪贴板里已经有内容（否则这里会读到空）。 */
     static const char kClip[] = "cangwu-frame-test";
+    static const char kClip2[] = "cangwu-set-roundtrip";
     cw_app_post_cmd(app, CW_CMD_CLIPBOARD_SET, (int64_t)(intptr_t)kClip);
     usleep(200 * 1000);
 
@@ -117,6 +118,24 @@ int main(void)
     } else {
         check("clipboard roundtrip matches payload", 0);
     }
+
+    /* 剪贴板写入（cw_clipboard_set）：异步设 owner，回读应与新 payload 一致 */
+    check("clipboard_set(new payload) OK", cw_clipboard_set(kClip2, strlen(kClip2)) == CW_OK);
+    usleep(200 * 1000);
+    char cb2[64];
+    size_t cb2_len = 0;
+    memset(cb2, 0, sizeof(cb2));
+    if (cw_clipboard_get(cb2, sizeof(cb2), &cb2_len) == CW_OK) {
+        check("clipboard_set roundtrip matches", strcmp(cb2, kClip2) == 0);
+    } else {
+        check("clipboard_set roundtrip matches", 0);
+    }
+    /* 空内容 = 清空剪贴板：不应崩溃，读取返回 OK + 长度 0 */
+    check("clipboard_set(empty) OK", cw_clipboard_set("", 0) == CW_OK);
+    usleep(150 * 1000);
+    size_t cb3_len = 12345;
+    check("clipboard_get after clear -> OK", cw_clipboard_get(NULL, 0, &cb3_len) == CW_OK);
+    check("clipboard cleared -> length 0", cb3_len == 0);
 
     /* 输入法内联预编辑开关（默认关闭）：命令应被接受，来回切换不影响后续收尾 */
     check("post_cmd IME_PREEDIT on OK", cw_app_post_cmd(app, CW_CMD_IME_PREEDIT, 1) == CW_OK);
