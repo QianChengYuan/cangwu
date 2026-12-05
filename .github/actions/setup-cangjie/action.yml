@@ -1,0 +1,56 @@
+name: setup-cangjie
+description: 下载并安装仓颉 SDK（Linux / Windows），把 CANGJIE_HOME、PATH、运行时库路径注入后续步骤
+
+# 官方尚未提供公开的 setup action，runner 镜像也不预装仓颉 SDK，所以这里自带一份
+# 最小安装逻辑：内置下载源表（含 SHA-256）→ 下载校验 → 解压 → 探测 CANGJIE_HOME。
+#
+# 维护方式：抓 https://cangjie-lang.cn/download/<version> 的前端 JS chunk 搜文件名，
+#          可同时拿到 objectKey 与 sha256；再用 HEAD 核对 Content-Length。
+# 覆盖方式：url-override / sha-override（CI 里传仓库变量，便于镜像或内网源）。
+
+inputs:
+  os:
+    description: '目标平台：linux | windows'
+    required: true
+  version:
+    description: '仓颉 SDK 版本（需与 cjpm.toml 的 cjc-version 兼容）'
+    required: false
+    default: '1.2.0'
+  url-override:
+    description: '自定义 SDK 下载地址（优先级高于内置表）'
+    required: false
+    default: ''
+  sha-override:
+    description: '自定义 SDK 的 SHA-256（优先级高于内置表）'
+    required: false
+    default: ''
+
+outputs:
+  cangjie-home:
+    description: 'SDK 根目录'
+    value: ${{ steps.install.outputs.cangjie-home }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: pwsh
+      if: ${{ inputs.os == 'windows' }}
+      # 显式用 pwsh -File 调用，避免依赖检出后的可执行位
+      run: pwsh -NoProfile -ExecutionPolicy Bypass -File "${{ github.action_path }}/install.ps1"
+      env:
+        INPUT_OS: ${{ inputs.os }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_URL_OVERRIDE: ${{ inputs.url-override }}
+        INPUT_SHA_OVERRIDE: ${{ inputs.sha-override }}
+
+    - id: install-sh
+      shell: bash
+      if: ${{ inputs.os != 'windows' }}
+      # 显式用 bash 调用，避免依赖检出后的可执行位
+      run: bash "${{ github.action_path }}/install.sh"
+      env:
+        INPUT_OS: ${{ inputs.os }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_URL_OVERRIDE: ${{ inputs.url-override }}
+        INPUT_SHA_OVERRIDE: ${{ inputs.sha-override }}
