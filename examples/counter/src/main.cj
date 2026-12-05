@@ -39,6 +39,39 @@ main(args: Array<String>): Int64 {
         return if (ok.load()) { 0 } else { 1 }
     }
 
+    if (args.size > 0 && args[0] == "--list-test") {
+        /* 虚拟化列表自检：只验证「可见区间随选中行滚动」与越界夹取，
+         * 不需要像素比对，因此两个平台都能在无桌面依赖的情况下断言。 */
+        let app = App(WindowSpec(title: "cangwu-list-test"))
+        let ok = AtomicBool(false)
+        spawn {
+            sleep(Duration.millisecond * 300)
+            var pass = true
+            let (f0, l0, t0) = app.listVisibleRange()
+            println("[list-test] init first=${f0} last=${l0} total=${t0}")
+            pass = pass && f0 == 0 && l0 == 6 && t0 == 200
+            app.setListSelection(150)
+            let (f1, l1, _) = app.listVisibleRange()
+            println("[list-test] select 150 first=${f1} last=${l1} sel=${app.listSelection()}")
+            pass = pass && f1 == 145 && l1 == 151 && app.listSelection() == 150
+            app.setListSelection(-5)
+            let (f2, l2, _) = app.listVisibleRange()
+            println("[list-test] clamp low first=${f2} last=${l2} sel=${app.listSelection()}")
+            pass = pass && f2 == 0 && l2 == 6 && app.listSelection() == 0
+            app.setListSelection(999)
+            let (f3, l3, _) = app.listVisibleRange()
+            println("[list-test] clamp high first=${f3} last=${l3} sel=${app.listSelection()}")
+            pass = pass && f3 == 194 && l3 == 200 && app.listSelection() == 199
+            println("[list-test] items=${app.listItemCount()}")
+            pass = pass && app.listItemCount() == 200
+            ok.store(pass)
+            println("[list-test] ok=${pass}")
+            app.close()
+        }
+        let code = app.run()
+        return if (ok.load() && code == 0) { 0 } else { 1 }
+    }
+
     println("苍梧 GUI MVP — C ABI v${abiVersion()}")
 
     let app = App(WindowSpec(title: "Hello, 苍梧"))

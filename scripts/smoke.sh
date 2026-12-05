@@ -27,9 +27,6 @@ TIMEOUT="${SMOKE_TIMEOUT:-8}"
 OUT="$ROOT/tmp_linux"
 mkdir -p "$OUT"
 
-if [ "$BUILD" -eq 1 ]; then
-  bash "$ROOT/scripts/build.sh" >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
-fi
 
 if [ -z "${CANGJIE_HOME:-}" ]; then
   for candidate in "$HOME"/cangjie/*/cangjie /usr/local/cangjie; do
@@ -39,6 +36,11 @@ fi
 export CANGJIE_HOME
 export PATH="$CANGJIE_HOME/bin:$CANGJIE_HOME/tools/bin:$PATH"
 export LD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/linux_x86_64_cjnative${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+if [ "$BUILD" -eq 1 ]; then
+  bash "$ROOT/scripts/build.sh" >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
+  ( cd "$ROOT/examples/list_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
+fi
 
 if [ -z "${DISPLAY:-}" ]; then
   echo "[smoke] DISPLAY 为空：需要在 X 会话（WSLg 默认 :0）中运行" >&2
@@ -83,6 +85,25 @@ if ! grep -q "match=true" "$CLIP_LOG"; then
   exit 1
 fi
 echo "[smoke] 剪贴板闭环通过（App API set → get）"
+
+# ---- 虚拟化列表：可见区间 / 越界夹取（list_demo 示例）----
+LIST_BIN="examples/list_demo/target/release/bin/main"
+if [ ! -x "$LIST_BIN" ]; then
+  echo "[smoke] 缺少 $LIST_BIN，先构建 list_demo 示例" >&2
+  exit 1
+fi
+LIST_LOG="$OUT/list.log"
+if ! timeout 30 "$LIST_BIN" --list-test >"$LIST_LOG" 2>&1; then
+  echo "[smoke] 虚拟化列表自检失败：" >&2
+  tail -20 "$LIST_LOG" >&2
+  exit 1
+fi
+if ! grep -q "\[list-test\] ok=true" "$LIST_LOG"; then
+  echo "[smoke] 列表可见区间断言失败：" >&2
+  tail -20 "$LIST_LOG" >&2
+  exit 1
+fi
+echo "[smoke] 虚拟化列表通过（可见区间 0..12 / 夹取边界 / 行数切换）"
 
 # ---- 应用级（两条退出路径）----
 app_round() {

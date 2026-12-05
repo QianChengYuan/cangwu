@@ -139,6 +139,18 @@ try {
     $exe = Join-Path $exBin 'main.exe'
     if (-not (Test-Path $exe)) { throw "missing example binary: $exe" }
     Pop-Location
+
+    # 列表示例（虚拟化列表 + 自定义视图）：失败不影响主示例，但仍要报错
+    Push-Location examples\list_demo
+    $ldLog = & $cjpm build 2>&1 | Out-String
+    $ldRc = $LASTEXITCODE
+    if ($ldRc -ne 0) {
+        ($ldLog -split "`n" | Select-Object -Last 20) | ForEach-Object { $_ }
+        Pop-Location
+        throw 'cjpm build failed: examples\list_demo'
+    }
+    Pop-Location
+
     "OK: $exe"
 }
 finally { Pop-Location }

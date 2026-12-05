@@ -191,7 +191,7 @@ public static class SmokeWin {
         Assert "$label exit code 0" ($p.ExitCode -eq 0)
         # 物理尺寸随 DPI 变化（100% → 800x600，125% → 1000x750），逻辑尺寸恒为 800x600
         Assert "$label resize logged" ($text -match '\[resize\] \d+ x \d+ \(logical 800\.000000 x 600\.000000\)')
-        Assert "$label input focused" ($text -match '\[focus\] input #0')
+        Assert "$label input focused" ($text -match '\[focus\] (input|control) #0')
         Assert "$label input typed" ($text -match '\[input\] len=2 caret=2 text=中文')
         Assert "$label input backspace" ($text -match '\[input\] len=1 caret=1 text=中')
         Assert "$label input insert at caret" ($text -match '\[input\] len=2 caret=1 text=Z中')
@@ -238,6 +238,16 @@ Assert "measure cjk plausible" ($mc.Success -and [int]$mc.Groups[1].Value -ge 28
 $ctOut = & $exePath --clipboard-test 2>&1 | Out-String
 $ctCode = $LASTEXITCODE
 Assert "clipboard roundtrip (App API)" ($ctCode -eq 0 -and $ctOut -match '\[clipboard-test\] match=true')
+
+    # 虚拟化列表：可见区间 / 越界夹取（list_demo 示例；逻辑断言，不依赖像素）
+    $listExe = Join-Path $root 'examples\list_demo\target\release\bin\main.exe'
+    if (-not (Test-Path $listExe)) {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') | Out-Null
+    }
+    if (-not (Test-Path $listExe)) { throw 'build.ps1 未产出 examples\list_demo\target\release\bin\main.exe' }
+    $ltOut = & $listExe --list-test 2>&1 | Out-String
+    $ltCode = $LASTEXITCODE
+    Assert "virtual list range (App API)" ($ltCode -eq 0 -and $ltOut -match '\[list-test\] ok=true')
 
 foreach ($b in $list) { Run-One $b.l $b.b }
     Remove-Item Env:CW_BACKEND -ErrorAction SilentlyContinue

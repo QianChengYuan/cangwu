@@ -56,10 +56,12 @@ cangwu = { path = "<本仓库>" }
 | 示例 | 内容 |
 |---|---|
 | `examples/counter` | 按钮计数 + 输入框 + 复选框 + 滑块 + 模态视图 |
+| `examples/list_demo` | `setView` 自定义视图 + 虚拟化列表（1000 项只画可见 12 行）|
 | `examples/hello_counter` | 最小可运行入口（库化验证） |
 
 ```bash
 cd examples/counter && cjpm build && ./target/release/bin/main
+cd examples/list_demo && cjpm build && ./target/release/bin/main
 ```
 
 ## 输入法与文本输入
@@ -94,6 +96,26 @@ let t = app.clipboardString()      // 读取系统剪贴板（空剪贴板返回
 | 光标 | 获得焦点后 530 ms 闪烁，失焦立即隐藏 |
 
 窗口最小客户区为 320×240 DIP（Win32 `WM_GETMINMAXINFO`、X11 `PMinSize`），更小的尺寸由窗口管理器拦下。
+
+### 自定义视图与虚拟化列表
+
+```cangjie
+app.setListItems(items)   // 全量数据（Array<String>），只有可见行参与绘制
+app.setListRows(12)       // 可见行数（行高固定 28 DIP）
+app.setView(Some({ =>
+    column([
+        text("共 ${app.listItemCount()} 项"),
+        listView(app.listItemsView(), app.listSelection(), app.listScrollIndex(), app.listRowCount(),
+                 { i => app.setListSelection(i) })
+    ])
+}))
+```
+
+- 滚轮滚动、方向键 / PageUp·PageDown 移动选中行、Home/End 跳首尾、Enter 输出选中项，点击某行直接选中；
+  选中行会自动保持在可见区间内（`setListSelection` 也遵循同样规则）。
+- 绘制成本与数据量无关：`listVisibleRange()` 返回 `(首行, 末行, 总数)`，`listTextAt(i)` 取行文本。
+- `listView` 的可见行高度由 `Element` 树固定，滚动只改首行下标，不重建整棵元素树。
+- `app.setView(None)` 恢复内置演示页。
 
 ## 可选组件（Windows）
 

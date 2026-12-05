@@ -4,7 +4,7 @@
  * 验证「X 事件 → ABI 事件队列 → 仓颉回调 → 重绘」整条链路。
  *
  * 构建：gcc -O2 -o tmp_linux/xsend native/src/test/x11_input.c -lX11
- * 用法：./xsend [wm_class] [demo|esc|ctrlq|resize|close]
+ * 用法：./xsend [wm_class] [demo|esc|ctrlq|resize|keys|wheel|close]
  *   demo   点击「点我 +1」→ 点击输入框 → 键入 ab（默认）
  *   esc    发送 Escape（清焦点）
  *   ctrlq  发送 Ctrl+Q（纯键盘关闭，无窗口管理器时用）
@@ -148,6 +148,49 @@ int main(int argc, char** argv)
         XFlush(d);
         usleep(600000);
         printf("resize sent\n");
+    } else if (strcmp(mode, "keys") == 0) {
+        /* 键盘导航回归：Down ×3 → PageDown → Home → End（虚拟化列表的选中移动） */
+        send_key(d, w, XK_Down);
+        send_key(d, w, XK_Down);
+        send_key(d, w, XK_Down);
+        usleep(150000);
+        send_key(d, w, XK_Next);
+        usleep(150000);
+        send_key(d, w, XK_Home);
+        usleep(150000);
+        send_key(d, w, XK_End);
+        printf("keys sent\n");
+    } else if (strcmp(mode, "wheel") == 0) {
+        /* 滚轮：向下 3 格（Button5）再向上 1 格（Button4），指向窗口中心 */
+        Window child = 0;
+        int rx = 0;
+        int ry = 0;
+        XTranslateCoordinates(d, w, DefaultRootWindow(d), 200, 300, &rx, &ry, &child);
+        XEvent e;
+        memset(&e, 0, sizeof(e));
+        e.xbutton.type = ButtonPress;
+        e.xbutton.display = d;
+        e.xbutton.window = w;
+        e.xbutton.root = DefaultRootWindow(d);
+        e.xbutton.x = 200;
+        e.xbutton.y = 300;
+        e.xbutton.x_root = rx;
+        e.xbutton.y_root = ry;
+        int i;
+        for (i = 0; i < 3; i++) {
+            e.xbutton.button = 5;
+            XSendEvent(d, w, False, ButtonPressMask, &e);
+            e.xbutton.type = ButtonRelease;
+            XSendEvent(d, w, False, ButtonReleaseMask, &e);
+            e.xbutton.type = ButtonPress;
+        }
+        e.xbutton.button = 4;
+        XSendEvent(d, w, False, ButtonPressMask, &e);
+        e.xbutton.type = ButtonRelease;
+        XSendEvent(d, w, False, ButtonReleaseMask, &e);
+        XFlush(d);
+        usleep(400000);
+        printf("wheel sent\n");
     } else {
         /* 1) 点击「点我 +1」按钮（counter 示例默认布局，逻辑像素 70,286） */
         send_button(d, w, 70, 286, 1);

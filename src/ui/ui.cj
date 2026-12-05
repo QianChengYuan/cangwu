@@ -82,6 +82,8 @@ public class App {
     private var scrollLine: Int32 = 0
     /** 模态视图是否打开（MVP 用全窗口模态页模拟对话框） */
     private var modalOpen: Bool = false
+    /** 自定义视图（setView 注入）；为 None 时渲染内置演示页 */
+    private var customView: Option<() -> Element> = None
     private var anchor: Int32 = 0
     /* 编辑历史（Ctrl+Z / Ctrl+Y）；快照在每次改动前压入，最多保留 100 步 */
     private var undoStack: ArrayList<EditState> = ArrayList<EditState>()
@@ -107,6 +109,12 @@ public class App {
     private var pressedY: Float32 = -1.0
     private var pressedIdx: Int32 = -1
     private var focusIdx: Int32 = -1   /* 键盘焦点：Tab 在按钮间循环，Enter 触发 */
+
+    /* 虚拟化列表（演示用数据）；只有 [listScroll, listScroll+listRows) 参与绘制 */
+    private var listItems: ArrayList<String> = ArrayList<String>()
+    private var listSel: Int32 = 0
+    private var listScroll: Int32 = 0
+    private var listRows: Int32 = 6
 
     public init(spec: WindowSpec) {
         this.token = createApp(spec.title,
@@ -151,6 +159,11 @@ public class App {
 
     /* 视图函数：由状态派生元素树（§3.3 单向数据流） */
     private func view(): Element {
+        /* 自定义视图优先：库使用者用 setView 接管整棵树，MVP 内置演示页不再渲染 */
+        match (this.customView) {
+            case Some(f) => return f()
+            case None => ()
+        }
         if (this.modalOpen) {
             return column([
                 text("示例对话框"),
@@ -236,10 +249,13 @@ public class App {
                     this.sizeLock.lock()
                     let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
                     layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
-                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5)) {
+                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6)) {
                         let node = nodes[Int64(this.pressedIdx)]
                         this.focusIdx = this.focusableIndex(nodes, this.pressedIdx)
-                        println("[focus] input #${this.focusIdx}")
+                        println("[focus] control #${this.focusIdx} kind=${node.kind}")
+                        if (node.kind == 6) {
+                            /* 列表只在这里拿焦点；具体选中行由 PointerButtonUp 的 dispatchClick 处理 */
+                        }
                         if (node.kind == 3) {
                             /* 双击（400ms 内、位移 < 6 DIP）选中整词，否则只定位光标 */
                             let now = this.nowMs()
@@ -280,7 +296,20 @@ public class App {
                         this.sizeLock.lock()
                         let (w2, s2) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
                         layoutTree(this.view(), 24, 24, Float64(w2) / Float64(s2), nodes2)
-                        if (Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 3) {
+                        if (widx >= 0 && Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 6) {
+                            /* 列表滚轮：只改首行下标，选中行不变 */
+                            let n = Int32(this.listItems.size)
+                            let maxS: Int32 = if (n > this.listRows) { n - this.listRows } else { 0 }
+                            var delta: Int32 = if (e.c > 0) { -1 } else { 1 }
+                            if (e.c >= 3 || e.c <= -3) { delta = delta * 2 }
+                            var v = Int32(nodes2[Int64(widx)].scroll) + delta
+                            if (v < 0) { v = 0 }
+                            if (v > maxS) { v = maxS }
+                            this.listScroll = v
+                            println("[list] scroll first=${v} rows=${this.listRows} total=${n}")
+                            this.requestRedraw()
+                            scrolled = true
+                        } else if (Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 3) {
                             let lines = this.inputLines(264.0)
                             let maxS: Int32 = if (lines.size > Int64(3)) { Int32(lines.size) - 3 } else { Int32(0) }
                             /* 滚轮向下（delta<0）看后面的行，向上看前面的行 */
@@ -367,6 +396,20 @@ public class App {
             if (vk == 36) { this.moveCaret(Int32(-this.typed.size), shift); return }
             if (vk == 35) { this.moveCaret(Int32(this.typed.size), shift); return }
             if (vk == 65 && ctrl) { this.anchor = 0; this.caret = Int32(this.typed.size); this.requestRedraw(); return }
+        }
+        if (this.focusIsList()) {
+            if (vk == 38) { this.moveListSel(-1); return }
+            if (vk == 40) { this.moveListSel(1); return }
+            if (vk == 33) { this.moveListSel(-this.listRows); return }
+            if (vk == 34) { this.moveListSel(this.listRows); return }
+            if (vk == 36) { this.setListSel(0); return }
+            if (vk == 35) { this.setListSel(Int32(this.listItems.size) - 1); return }
+            if (vk == 13) {
+                if (this.listSel >= 0 && this.listSel < Int32(this.listItems.size)) {
+                    println("[list] activate idx=${this.listSel} item=${this.listItems[Int64(this.listSel)]}")
+                }
+                return
+            }
         }
         if (vk == 9) {
             this.focusNext()
@@ -808,11 +851,81 @@ public class App {
         this.requestRedraw()
     }
 
+    /* ---- 虚拟化列表 ---- */
+
+    /* 列表可见区间：首行下标与末行下标（不含），绘制/命中/hitTest 都用同一套算法 */
+    private func listFirstRow(n: LayoutNode): Int32 {
+        if (n.scroll < 0) { return 0 }
+        let last = Int32(n.items.size) - n.rows
+        if (last < 0) { return 0 }
+        return if (n.scroll > last) { last } else { n.scroll }
+    }
+
+    /* 让选中行保持在可见区间内 */
+    private func ensureListVisible(): Unit {
+        let n = Int32(this.listItems.size)
+        if (n <= 0) { return }
+        if (this.listSel >= n) { this.listSel = n - 1 }
+        if (this.listSel < 0) { this.listSel = 0 }
+        let maxScroll: Int32 = if (n > this.listRows) { n - this.listRows } else { 0 }
+        if (this.listSel < this.listScroll) { this.listScroll = this.listSel }
+        if (this.listSel >= this.listScroll + this.listRows) { this.listScroll = this.listSel - this.listRows + 1 }
+        if (this.listScroll < 0) { this.listScroll = 0 }
+        if (this.listScroll > maxScroll) { this.listScroll = maxScroll }
+    }
+
+    private func setListSel(idx: Int32): Unit {
+        let n = Int32(this.listItems.size)
+        if (n <= 0) { return }
+        var v = idx
+        if (v < 0) { v = 0 }
+        if (v >= n) { v = n - 1 }
+        this.listSel = v
+        this.ensureListVisible()
+        println("[list] select idx=${this.listSel} scroll=${this.listScroll} item=${this.listItems[Int64(this.listSel)]}")
+        this.requestRedraw()
+    }
+
+    private func moveListSel(d: Int32): Unit {
+        this.setListSel(this.listSel + d)
+    }
+
+    private func onListItem(idx: Int32): Unit {
+        this.setListSel(idx)
+    }
+
+    /* 列表键盘焦点：focusIdx 指向的节点是 kind==6 */
+    private func focusIsList(): Bool {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) {
+                if (k == this.focusIdx) {
+                    return n.kind == 6
+                }
+                k++
+            }
+        }
+        return false
+    }
+
+    /* 当前列表的可视区间（供 --list-test 与冒烟断言使用） */
+    public func listVisibleRange(): (Int32, Int32, Int32) {
+        let first = this.listScroll
+        let total = Int32(this.listItems.size)
+        var last = first + this.listRows
+        if (last > total) { last = total }
+        return (first, last, total)
+    }
+
     private func focusableIndex(nodes: ArrayList<LayoutNode>, nodeIdx: Int32): Int32 {
         var i: Int32 = 0
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) {
                 if (i == nodeIdx) {
                     return k
                 }
@@ -831,7 +944,7 @@ public class App {
         var i: Int32 = 0
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) {
                 if (k == this.focusIdx) {
                     return n.kind == 3
                 }
@@ -849,7 +962,7 @@ public class App {
         var c: Int32 = 0
         var i: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) { c++ }
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) { c++ }
         }
         return c
     }
@@ -1041,7 +1154,7 @@ public class App {
         }
         var i: Int32 = 0
         for (n in nodes) {
-            if ((n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
+            if ((n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
                 Float64(yd) >= Float64(n.y) && Float64(yd) <= Float64(n.y + n.height)) {
                 return i
             }
@@ -1069,6 +1182,10 @@ public class App {
                 case 5 =>
                     let pct = Int32(ratioNow * 100.0 + 0.5)
                     out.add(CwA11yNode(5, n.x, n.y, n.width, n.height, n.label + "（${pct}%）", 0))
+                case 6 =>
+                    /* 列表对无障碍只暴露「N 项、当前选中第 M 项」，行内容由虚拟化滚动决定，不逐行展开 */
+                    let selTxt = if (n.sel >= 0) { "，选中第 ${n.sel + 1} 项" } else { "" }
+                    out.add(CwA11yNode(6, n.x, n.y, n.width, n.height, "${n.items.size} 项列表${selTxt}", 0))
                 case _ => ()
             }
         }
@@ -1096,6 +1213,15 @@ public class App {
                 if (v > 1.0) { v = 1.0 }
                 this.onSlide(v)
                 this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
+            } else if (node.kind == 6) {
+                /* 列表：点中哪一行就选中哪一行 */
+                let rows: Int32 = if (node.rows > Int32(0)) { node.rows } else { Int32(1) }
+                let first = this.listFirstRow(node)
+                var row = Int32((Float64(this.pressedY) - Float64(node.y)) / 28.0)
+                if (row < 0) { row = 0 }
+                if (row >= rows) { row = rows - 1 }
+                this.listScroll = first
+                this.setListSel(first + row)
             } else if (node.kind == 4) {
                 this.onCheckChange(!this.checked)
                 this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
@@ -1245,6 +1371,37 @@ public class App {
                     let knob = Int32(12.0 * Float64(s))
                     fb.fillRect(fx + filled - knob / 2, cy5 - knob / 2, knob, knob, UInt32(0xFFDCE6F2))
                     fb.text(fx + bw5 + Int32(8.0 * Float64(s)), cy5 - Int32(8.0 * Float64(s)), px, n.label, UInt32(0xFFDCE6F2))
+                case 6 =>
+                    /* 虚拟化列表：只画 [first, first+rows) 这些行，其余行不参与绘制 */
+                    let bw6 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let bh6 = Int32(Float64(n.height) * Float64(s) + 0.5)
+                    let rowH6 = Int32(28.0 * Float64(s) + 0.5)
+                    fb.fillRect(fx, fy, bw6, bh6, UInt32(0xFF161C28))
+                    fb.fillRect(fx, fy, bw6, Int32(1.0 * Float64(s)), UInt32(0xFF3A4556))
+                    let first = this.listFirstRow(n)
+                    let total = Int32(n.items.size)
+                    var r: Int32 = 0
+                    while (r < n.rows) {
+                        let idx = first + r
+                        if (idx >= total) { break }
+                        let ry = fy + r * rowH6
+                        if (idx == n.sel) {
+                            fb.fillRect(fx + 1, ry, bw6 - 2, rowH6, UInt32(0xFF2B5A8C))
+                        }
+                        let textY = ry + (rowH6 - Int32(textHeight(16.0) * Float64(s) + 0.5)) / 2
+                        fb.text(fx + Int32(8.0 * Float64(s)), textY, px, n.items[Int64(idx)], UInt32(0xFFDCE6F2))
+                        r++
+                    }
+                    /* 滚动条：总项数 > 可见行数时才画指示条 */
+                    if (total > n.rows) {
+                        let trackW = Int32(4.0 * Float64(s))
+                        let trackX = fx + bw6 - trackW - Int32(2.0 * Float64(s))
+                        fb.fillRect(trackX, fy + 2, trackW, bh6 - 4, UInt32(0xFF232A38))
+                        let maxScroll: Int32 = if (total > n.rows) { total - n.rows } else { Int32(1) }
+                        let thumbH = Int32(Float64(bh6 - 4) * Float64(n.rows) / Float64(total))
+                        let thumbY = fy + 2 + Int32(Float64(bh6 - 4 - thumbH) * Float64(first) / Float64(maxScroll))
+                        fb.fillRect(trackX, thumbY, trackW, thumbH, UInt32(0xFF5B8DB8))
+                    }
                 case _ => ()
             }
             if (this.focusIdx >= 0) {
@@ -1332,6 +1489,66 @@ public class App {
     /* 读取系统剪贴板；空剪贴板或平台不可用时返回 ""。 */
     public func clipboardString(): String {
         return clipboardText()
+    }
+
+    /* ---- 虚拟化列表 API ---- */
+
+    /* 注入自定义视图：之后每次布局/绘制都用它派生元素树（传 None 可恢复内置演示页） */
+    public func setView(f: Option<() -> Element>): Unit {
+        this.customView = f
+        this.requestRedraw()
+    }
+
+    /* 设置列表数据（全量保存，只有可见行参与绘制）与可见行数 */
+    public func setListItems(items: Array<String>): Unit {
+        this.listItems = ArrayList<String>()
+        for (it in items) {
+            this.listItems.add(it)
+        }
+        if (this.listSel >= Int32(this.listItems.size)) {
+            this.listSel = if (this.listItems.isEmpty()) { -1 } else { Int32(this.listItems.size) - 1 }
+        }
+        this.ensureListVisible()
+        this.requestRedraw()
+    }
+
+    public func setListRows(rows: Int32): Unit {
+        this.listRows = if (rows < 1) { 1 } else { rows }
+        this.ensureListVisible()
+        this.requestRedraw()
+    }
+
+    /* 选中第 idx 行（越界自动夹到 [0, n-1]），并保证该行可见 */
+    public func setListSelection(idx: Int32): Unit {
+        this.setListSel(idx)
+    }
+
+    public func listSelection(): Int32 {
+        return this.listSel
+    }
+
+    public func listScrollIndex(): Int32 {
+        return this.listScroll
+    }
+
+    public func listRowCount(): Int32 {
+        return this.listRows
+    }
+
+    public func listItemCount(): Int32 {
+        return Int32(this.listItems.size)
+    }
+
+    /* 列表数据快照与原样文本：供 setView 里的 listView(...) 直接使用 */
+    public func listItemsView(): Array<String> {
+        return this.listItems.toArray()
+    }
+
+    public func listTextAt(idx: Int32): String {
+        if (idx < 0 || idx >= Int32(this.listItems.size)) {
+            return ""
+        }
+        return this.listItems[Int64(idx)]
     }
 
     /* 请求重绘：投递 Redraw 事件（任意线程），C UI 线程处理时回调 render */

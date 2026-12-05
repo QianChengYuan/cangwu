@@ -149,6 +149,8 @@ public enum Element {
     | Spacer(Float32)
     | Checkbox(String, Bool, (Bool) -> Unit)
     | Slider(String, Float64, (Float64) -> Unit)
+    /* 虚拟化列表：只绘制可见行；sel = 当前选中行，scroll = 首行下标，rows = 可见行数 */
+    | ListView(Array<String>, Int32, Int32, Int32, (Int32) -> Unit)
 }
 
 public func column(children: Array<Element>): Element {
@@ -183,6 +185,11 @@ public func slider(label: String, ratio: Float64, onChange: (Float64) -> Unit): 
     return Element.Slider(label, ratio, onChange)
 }
 
+/* 虚拟化列表：items 全量保存，但布局/绘制只处理 [scroll, scroll+rows) 区间 */
+public func listView(items: Array<String>, selected: Int32, scroll: Int32, rows: Int32, onSelect: (Int32) -> Unit): Element {
+    return Element.ListView(items, selected, scroll, rows, onSelect)
+}
+
 /* 布局节点：渲染/命中测试共享（坐标与尺寸均为 DIP） */
 public class LayoutNode {
     public var x: Int32 = 0
@@ -190,8 +197,14 @@ public class LayoutNode {
     public var width: Int32 = 0
     public var height: Int32 = 0
     public var label: String = ""
-    public var kind: Int32 = 0          /* 0 文本 / 1 按钮 / 2 容器 */
+    public var kind: Int32 = 0          /* 0 文本 / 1 按钮 / 2 容器 / 3 输入框 / 4 复选框 / 5 滑块 / 6 列表 */
     public var onClick: Option<() -> Unit> = None
+    /* 列表专用：items 全量、sel 选中行、scroll 首行、rows 可见行数 */
+    public var items: Array<String> = Array<String>()
+    public var sel: Int32 = -1
+    public var scroll: Int32 = 0
+    public var rows: Int32 = 0
+    public var onSelect: Option<(Int32) -> Unit> = None
 }
 
 /* 当前 DPI 缩放；由 ui 在创建/收到 DPI 变化时写入，用于把 DIP 字号换算成物理像素度量。 */
@@ -243,6 +256,9 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
             return (32.0 + textWidth(label, 16.0), if (th > 20.0) { th } else { 20.0 })
         case Slider(label, _, _) =>
             return (240.0 + textWidth(label, 16.0), 36.0)
+        case ListView(_, _, _, rows, _) =>
+            let w = if (360.0 > availW) { availW } else { 360.0 }
+            return (w, Float64(rows) * 28.0 + 2.0)
         case Column(children) =>
             var w: Float64 = 0.0
             var h: Float64 = 0.0
@@ -320,6 +336,21 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             n.height = 20
             n.label = label
             n.kind = 4
+            out.add(n)
+        case ListView(items, sel, scroll, rows, onSelect) =>
+            let w = if (360.0 > availW) { availW } else { 360.0 }
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(w + 0.5)
+            n.height = Int32(Float64(rows) * 28.0 + 2.0 + 0.5)
+            n.label = "${items.size} 项"
+            n.kind = 6
+            n.items = items
+            n.sel = sel
+            n.scroll = scroll
+            n.rows = rows
+            n.onSelect = Some(onSelect)
             out.add(n)
         case Spacer(h) =>
             let n = LayoutNode()
