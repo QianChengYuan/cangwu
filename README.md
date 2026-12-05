@@ -107,11 +107,13 @@ Linux 冒烟脚本会把截图与日志写到 `tmp_linux/`（已 gitignore），
 | `native-linux` | gcc 编译 X11/FreeType 原生层 → `ar` 打包 → `xvfb-run` 跑 `frame_test_x11`（C 级 ABI 自检）|
 | `native-windows` | MSYS2/UCRT64 的 gcc 编译 Win32 原生层并校验归档成员 |
 | `cangjie-linux` | `.github/actions/setup-cangjie` 下载 SDK → `scripts/build.sh` → `scripts/smoke.sh`（Xvfb 下应用级冒烟）|
-| `cangjie-windows` | 同上 → `scripts/smoke.ps1 -Backend cpu` |
+| `cangjie-windows` | 同上 → `scripts/build.ps1` → `scripts/smoke.ps1 -Backend cpu` |
 
 仓颉 SDK 由仓库内的合成 action `.github/actions/setup-cangjie/` 下载：内置官方下载源（objectKey 与版本一一对应）与 SHA-256 校验，解压后按 `envsetup.sh` / `envsetup.ps1` 探测 `CANGJIE_HOME`，并把 `bin`、`tools/bin`、运行时库目录写入后续步骤的 `PATH`。
 需要镜像或内网源时用仓库变量覆盖：`CANGJIE_SDK_URL_LINUX` / `CANGJIE_SDK_SHA_LINUX`、`CANGJIE_SDK_URL_WINDOWS` / `CANGJIE_SDK_SHA_WINDOWS`。
-Windows runner 是 session 0，建可见窗口可能受限；若 `cangjie-windows` 不稳定，可改为 self-hosted runner 或只保留 `native-windows` 的编译检查。
+Windows runner 是 session 0（无可见桌面、96 DPI），冒烟脚本为此做了三处容错：坐标按实际客户区宽度换算缩放（本地 125% 与 CI 100% 都能命中控件）、`[resize]` 断言只校验逻辑尺寸 800×600、没有 `cw_uia.dll` 时 UIA 相关断言标记为 `skip` 而不是失败。若仍不稳定，可改为 self-hosted runner 或只保留 `native-windows` 的编译检查。
+
+构建脚本在 Windows 上优先用 clang，找不到时回退到 `PATH` 里的 mingw gcc；`llvm-ar` 从 `CANGJIE_HOME/third_party/llvm/bin` 解析，所以 CI 不需要额外配置 LLVM。
 
 ### 平台层验证工具（Linux）
 
