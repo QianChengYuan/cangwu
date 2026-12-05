@@ -14,6 +14,7 @@
 import std.process.*
 import std.fs.*
 import std.collection.*
+import std.env.*
 
 let LIB = "native/cffi/libcw.a"
 let OBJ_DIR = "native/cffi"
@@ -301,6 +302,24 @@ func findCC(): ?String {
     return None
 }
 
+// Windows 上 llvm-ar 通常不在 PATH（只随仓颉 SDK 提供），优先用 SDK 自带的那份。
+func resolveLlvmAr(): String {
+    match (getVariable("CANGJIE_HOME")) {
+        case Some(home) =>
+            var base = home
+            while (base.size > 1 && (base.endsWith("\\") || base.endsWith("/"))) {
+                base = base[0..base.size - 1]
+            }
+            let sep = if (base.contains("\\")) { "\\" } else { "/" }
+            let candidate = base + sep + "third_party" + sep + "llvm" + sep + "bin" + sep + "llvm-ar.exe"
+            if (base.size > 0 && exists(Path(candidate))) {
+                return candidate
+            }
+        case None => ()
+    }
+    return "llvm-ar"
+}
+
 // Linux/X11：C 平台层 + FreeType 文本 + XImage 光栅后端，打成 native/cffi/libcw.a
 // （与 Windows 共用 libcw.a 路径，靠 .built-* 标记区分平台，避免同一工作区互相覆盖）
 func buildNativeLinux(): Int64 {
@@ -429,18 +448,19 @@ func buildWithClang(clang: String): Int64 {
         }
         index = index + 1
     }
+    let ar = resolveLlvmAr()
     let arArgs = ArrayList<String>()
     arArgs.add("rcs")
     arArgs.add(LIB)
     for (obj in OBJECTS) {
         arArgs.add(obj)
     }
-    let (code, _, _) = executeWithOutput("llvm-ar", arArgs.toArray())
+    let (code, _, _) = executeWithOutput(ar, arArgs.toArray())
     if (code != 0) {
-        println("[cangwu] 静态库打包失败：llvm-ar（请把 LLVM bin 加入 PATH）")
+        println("[cangwu] 静态库打包失败：${ar}（请把 LLVM bin 加入 PATH，或设置 CANGJIE_HOME）")
         return 1
     }
-    let (listCode, listOut, _) = executeWithOutput("llvm-ar", ["t", LIB])
+    let (listCode, listOut, _) = executeWithOutput(ar, ["t", LIB])
     if (listCode != 0 || !verifyMembers(String.fromUtf8(listOut), OBJECTS, LINUX_OBJECTS, "Windows")) {
         return 1
     }
