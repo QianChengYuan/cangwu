@@ -107,7 +107,14 @@ try {
     Copy-Item native\build\libcw.a native\cffi\libcw.a -Force
 
     & $cjpm build
-    if ($LASTEXITCODE -ne 0) { throw 'cjpm build failed' }
+    if ($LASTEXITCODE -ne 0) {
+        # cjpm 把 build.cj 的 stdout 重定向到 script-log，失败时打出来便于排查
+        Get-ChildItem -Recurse -Filter script-log -ErrorAction SilentlyContinue | ForEach-Object {
+            "--- script-log: $($_.FullName)"
+            Get-Content $_.FullName -Tail 15 -ErrorAction SilentlyContinue
+        }
+        throw 'cjpm build failed'
+    }
     if (Test-Path build\cw_skia.dll) { Copy-Item build\cw_skia.dll target\release\bin\cw_skia.dll -Force }
 
     # 可选：无障碍桥 cw_uia.dll（MSVC + Windows SDK；缺失时静默降级，不影响主构建）
