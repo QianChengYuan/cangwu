@@ -186,6 +186,20 @@ if ! grep -q "\[bar\] table first=" "$BAR_LOG"; then
 fi
 echo "[smoke] 滚动条拖动通过（$(grep -c "\[bar\] table first=" "$BAR_LOG") 次位移生效）"
 
+# ---- 控件 API：禁用态/密码框/maxLength/程序化滚动（counter 示例的 --widget-test）----
+WIDGET_LOG="$OUT/widget.log"
+if ! timeout 40 "$BIN" --widget-test >"$WIDGET_LOG" 2>&1; then
+    echo "[smoke] 控件 API 自检失败：" >&2
+    tail -20 "$WIDGET_LOG" >&2
+    exit 1
+fi
+if ! grep -q "\[widget\] ok=true" "$WIDGET_LOG"; then
+    echo "[smoke] 控件 API 断言未通过：" >&2
+    tail -20 "$WIDGET_LOG" >&2
+    exit 1
+fi
+echo "[smoke] 控件 API 通过（maxLength / 文本 getter / 程序化滚动）"
+
 # ---- 无障碍快照：名称/值/状态分开暴露（counter 示例的 --a11y-test）----
 A11Y_LOG="$OUT/a11y.log"
 if ! timeout 40 "$BIN" --a11y-test >"$A11Y_LOG" 2>&1; then

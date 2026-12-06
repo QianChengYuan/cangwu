@@ -93,7 +93,7 @@ extend App {
     }
 
 
-    public func setListRows(rows: Int32): Unit {
+    public func setListVisibleRows(rows: Int32): Unit {
         this.listRows = if (rows < 1) { 1 } else { rows }
         this.ensureListVisible()
         this.requestRedraw()
@@ -116,6 +116,11 @@ extend App {
     }
 
 
+    /* 当前列表可见行数（布局参数，非条目总数） */
+    public func listVisibleRows(): Int32 {
+        return this.listRows
+    }
+
     public func listRowCount(): Int32 {
         return this.listRows
     }
@@ -127,7 +132,7 @@ extend App {
 
     /* 列表数据快照与原样文本：供 setView 里的 listView(...) 直接使用 */
 
-    public func listItemsView(): Array<String> {
+    public func listItemsSnapshot(): Array<String> {
         return this.listItems.toArray()
     }
 
@@ -140,4 +145,24 @@ extend App {
     }
 
     /* 请求重绘：投递 Redraw 事件（任意线程），C UI 线程处理时回调 render */
+
+    /* 空数据时的占位文案（kind 6 无行数据时居中显示） */
+    public func setListEmptyText(text: String): Unit {
+        this.listEmptyText = text
+        this.requestRedraw()
+    }
+
+    /* 把第 idx 行滚动到可见区（尽量居中），用于程序化定位 */
+    public func scrollToListRow(idx: Int32): Unit {
+        if (idx < 0) { return }
+        let half = this.listRows / 2
+        var target = idx - half
+        let maxOff = Int32(this.listItems.size) - this.listRows
+        if (target < 0) { target = 0 }
+        if (maxOff <= 0) { target = 0 } else if (target > maxOff) { target = maxOff }
+        if (target != this.listScroll) {
+            this.listScroll = target
+            this.requestRedraw()
+        }
+    }
 }

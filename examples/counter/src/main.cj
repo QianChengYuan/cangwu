@@ -13,6 +13,60 @@ import std.sync.*
  */
 
 main(args: Array<String>): Int64 {
+    if (args.size > 0 && args[0] == "--widget-test") {
+        /* 控件 API 自检：禁用态、密码框、maxLength、文本 getter、程序化滚动 */
+        let app = App(WindowSpec(title: "cangwu-widget-test", width: 520.0, height: 620.0))
+        let done = AtomicBool(false)
+        let ok = AtomicBool(false)
+        app.setListItems(["a", "b", "c"])
+        app.setListVisibleRows(2)
+        app.setTableData(["h"], [["1"]])
+        app.setTableVisibleRows(1)
+        app.setTextInputText("ab")
+        app.setView(Some({
+            => column([
+                textInput("", placeholder: "请输入", maxLength: 3),
+                textInput("", password: true),
+                button("禁用", { => println("[widget] DISABLED CLICKED") }, enabled: false),
+                checkbox("禁用勾选", false, { _ => println("[widget] DISABLED TOGGLE") }, enabled: false),
+                listView(app.listItemsSnapshot(), 0, app.listVisibleRows(), { i => println("[widget] list i=${i}") }),
+                table(["h"], [], 0, 1, { i => println("[widget] table i=${i}") })
+            ])
+        }))
+        spawn {
+            sleep(Duration.millisecond * 300)
+            var pass = true
+            /* 1) 布局里带上了 maxLength / password */
+            let ml = app.textInputMaxLength()
+            let pwd = app.textInputIsPassword()
+            println("[widget] maxLength=${ml} password=${pwd}")
+            pass = pass && (ml == 3) && !pwd
+            /* 2) 文本 getter/setter */
+            app.setTextInputText("xy")
+            let t2 = app.textInputText()
+            println("[widget] text=${t2}")
+            pass = pass && (t2 == "xy")
+            /* 3) 程序化滚动：列表 3 项 2 行 → 最大偏移 1 */
+            app.scrollToListRow(2)
+            let li = app.listScrollIndex()
+            println("[widget] list scroll=${li}")
+            pass = pass && (li == 1)
+            app.scrollToTableRow(3)
+            let ti = app.tableScrollIndex()
+            println("[widget] table scroll=${ti}")
+            pass = pass && (ti == 0)
+            /* 4) 空态文案 API 可用 */
+            app.setListEmptyText("列表为空")
+            app.setTableEmptyText("表格为空")
+            println("[widget] ok=${pass}")
+            ok.store(pass)
+            done.store(true)
+            app.close()
+        }
+        let code = app.run()
+        println("[widget-test] exit=${code}")
+        return if (ok.load()) { 0 } else { 1 }
+    }
     if (args.size > 0 && args[0] == "--measure-test") {
         println("[measure] Hello 16px -> w=${measureTextC("Hello", 16)}")
         println("[measure] 问候 16px -> w=${measureTextC("问候", 16)}")
@@ -77,7 +131,7 @@ main(args: Array<String>): Int64 {
         let app = App(WindowSpec(title: "cangwu-a11y-test", width: 900.0, height: 760.0))
         app.setTextAreaRows(4)
         app.setTextAreaText("多行编辑区 A")
-        app.setListRows(4)
+        app.setListVisibleRows(4)
         app.setListItems(["alpha", "beta", "gamma", "delta", "epsilon", "zeta"])
         app.setView(Some({ =>
             column([
@@ -87,10 +141,9 @@ main(args: Array<String>): Int64 {
                 slider("音量", 0.5, { r => () }),
                 textInput("输入框 A"),
                 textArea("多行编辑区 A"),
-                listView(app.listItemsView(), app.listSelection(), app.listScrollIndex(),
-                         app.listRowCount(), { i => app.setListSelection(i) }),
-                scrollView([text("滚动内容 1"), text("滚动内容 2"), text("滚动内容 3")],
-                           120.0, app.scrollOffset())
+                listView(app.listItemsSnapshot(), app.listSelection(), app.listRowCount(),
+                         { i => app.setListSelection(i) }),
+                scrollView([text("滚动内容 1"), text("滚动内容 2"), text("滚动内容 3")], 120.0)
             ])
         }))
         let ok = AtomicBool(false)

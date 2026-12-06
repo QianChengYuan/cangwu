@@ -103,6 +103,11 @@ extend App {
     }
 
 
+    /* 表格当前首行偏移（scroll 值） */
+    public func tableScrollIndex(): Int32 {
+        return this.tableScroll
+    }
+
     public func tableRowCount(): Int32 {
         return Int32(this.tableData.size)
     }
@@ -122,4 +127,23 @@ extend App {
 
     /* ---- 下拉框 API ---- */
 
+    /* 空数据时的占位文案（kind 9 无行数据时居中显示） */
+    public func setTableEmptyText(text: String): Unit {
+        this.tableEmptyText = text
+        this.requestRedraw()
+    }
+
+    /* 把第 idx 行滚动到可见区中部，用于程序化定位 */
+    public func scrollToTableRow(idx: Int32): Unit {
+        if (idx < 0) { return }
+        let half = this.tableVisible / 2
+        var target = idx - half
+        let maxOff = Int32(this.tableData.size) - this.tableVisible
+        if (target < 0) { target = 0 }
+        if (maxOff <= 0) { target = 0 } else if (target > maxOff) { target = maxOff }
+        if (target != this.tableScroll) {
+            this.tableScroll = target
+            this.requestRedraw()
+        }
+    }
 }

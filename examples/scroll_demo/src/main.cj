@@ -6,7 +6,7 @@ import std.sync.*
 import std.collection.*
 
 /*
- * 通用滚动容器示例：scrollView(children, height, scroll)。
+ * 通用滚动容器示例：scrollView(children, height)。
  * 子元素按 Column 规则布局，超出视口的部分被裁剪（绘制与命中共用同一个裁剪矩形）；
  * 滚轮在视口内滚动 40 DIP/格（PageUp 双倍），偏移自动夹在 [0, content-viewport]。
  */
@@ -16,7 +16,7 @@ main(args: Array<String>): Int64 {
     }
     let app = App(WindowSpec(title: "苍梧 滚动容器", width: 820.0, height: 640.0))
     app.setView(Some({ =>
-        scrollView(buildRows(20), 420.0, app.scrollOffset())
+        scrollView(buildRows(20), 420.0)
     }))
     app.run()
     return 0
@@ -35,7 +35,7 @@ func buildRows(n: Int32): Array<Element> {
 
 func runScrollTest(): Int64 {
     let app = App(WindowSpec(title: "cangwu-scroll-test", width: 900.0, height: 700.0))
-    app.setView(Some({ => scrollView(buildRows(20), 300.0, app.scrollOffset()) }))
+    app.setView(Some({ => scrollView(buildRows(20), 300.0) }))
     let ok = AtomicBool(false)
     spawn {
         sleep(Duration.millisecond * 500)

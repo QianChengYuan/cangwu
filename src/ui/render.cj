@@ -213,11 +213,12 @@ extend App {
                 case 1 =>
                     let bw = Int32(Float64(n.width) * Float64(s) + 0.5)
                     let bh = Int32(Float64(n.height) * Float64(s) + 0.5)
-                    fb.fillRect(fx, fy, bw, bh, UInt32(0xFF3B6EA5))
-                    fb.fillRect(fx, fy, bw, 2, UInt32(0xFF7FB3E8))
+                    fb.fillRect(fx, fy, bw, bh, if (n.enabled) { UInt32(0xFF3B6EA5) } else { UInt32(0xFF2A3648) })
+                    fb.fillRect(fx, fy, bw, 2, if (n.enabled) { UInt32(0xFF7FB3E8) } else { UInt32(0xFF3C4A5E) })
                     let tw = Int32(textWidth(n.label, 16.0) * Float64(s) + 0.5)
                     let th = Int32(textHeight(16.0) * Float64(s) + 0.5)
-                    fb.text(fx + (bw - tw) / 2, fy + (bh - th) / 2, px, n.label, UInt32(0xFFF2F5F9))
+                    fb.text(fx + (bw - tw) / 2, fy + (bh - th) / 2, px, n.label,
+                        if (n.enabled) { UInt32(0xFFF2F5F9) } else { UInt32(0xFF7C8798) })
                 case 4 =>
                     let box = Int32(20.0 * Float64(s) + 0.5)
                     fb.fillRect(fx, fy, box, box, if (n.label.size >= 0) { UInt32(0xFF1B2230) } else { UInt32(0xFF1B2230) })
@@ -230,7 +231,8 @@ extend App {
                         fb.fillRect(fx + Int32(5.0 * Float64(s)), fy + Int32(5.0 * Float64(s)),
                                     box - Int32(10.0 * Float64(s)), box - Int32(10.0 * Float64(s)), UInt32(0xFF8AB4D0))
                     }
-                    fb.text(fx + box + Int32(8.0 * Float64(s)), fy + Int32(1.0 * Float64(s)), px, n.label, UInt32(0xFFDCE6F2))
+                    fb.text(fx + box + Int32(8.0 * Float64(s)), fy + Int32(1.0 * Float64(s)), px, n.label,
+                        if (n.enabled) { UInt32(0xFFDCE6F2) } else { UInt32(0xFF7C8798) })
                 case 3 =>
                     let bw3 = Int32(Float64(n.width) * Float64(s) + 0.5)
                     let bh3 = Int32(Float64(n.height) * Float64(s) + 0.5)
@@ -279,9 +281,22 @@ extend App {
                     for (ln in lines3) {
                         if (ln.text.size > 0 && li2 >= first3 && li2 < last3) {
                             let ly = ty3 + Int32((Float64(li2 - first3) * lineH3) * Float64(s))
-                            fb.text(tx3, ly, px, ln.text, UInt32(0xFFDCE6F2))
+                            /* 密码框：每个字符画成掩码点，宽度仍按原字符算，避免光标错位 */
+                            if (n.password) {
+                                var shown = ""
+                                for (ch in ln.text) {
+                                    shown = shown + "•"
+                                }
+                                fb.text(tx3, ly, px, shown, UInt32(0xFFDCE6F2))
+                            } else {
+                                fb.text(tx3, ly, px, ln.text, UInt32(0xFFDCE6F2))
+                            }
                         }
                         li2++
+                    }
+                    /* 空内容时显示占位提示（不参与点击定位与光标） */
+                    if (n.placeholder.size > 0 && this.typedText().size == 0 && this.preeditText().size == 0) {
+                        fb.text(tx3, ty3, px, this.fitText(n.placeholder, 16.0, innerW3 * Float64(s)), UInt32(0xFF6B7A92))
                     }
                     let pre3 = this.preeditText()
                     if (pre3.size > 0 && lines3.size > 0) {
@@ -327,6 +342,13 @@ extend App {
                     fb.fillRect(fx, fy, bw6, Int32(1.0 * Float64(s)), UInt32(0xFF3A4556))
                     let first = this.listFirstRow(n)
                     let total = Int32(n.items.size)
+                    /* 无数据：居中画占位文案 */
+                    if (total == 0) {
+                        let t = this.fitText(this.listEmptyText, 16.0, Float64(n.width) - 16.0)
+                        let tw = Int32(textWidth(t, 16.0) * Float64(s) + 0.5)
+                        let th = Int32(textHeight(16.0) * Float64(s) + 0.5)
+                        fb.text(fx + (bw6 - tw) / 2, fy + (bh6 - th) / 2, px, t, UInt32(0xFF6B7A92))
+                    }
                     var r: Int32 = 0
                     while (r < n.rows) {
                         let idx = first + r
@@ -372,6 +394,14 @@ extend App {
                     fb.fillRect(fx, fy + headH9, bw9, Int32(1.0 * Float64(s)), UInt32(0xFF3A4556))
                     let first9 = this.tableFirstRow(n)
                     let total9 = Int32(n.tableRows.size)
+                    /* 无数据：表头下方居中画占位文案 */
+                    if (total9 == 0) {
+                        let t9 = this.fitText(this.tableEmptyText, 16.0, Float64(n.width) - 16.0)
+                        let tw9 = Int32(textWidth(t9, 16.0) * Float64(s) + 0.5)
+                        let th9 = Int32(textHeight(16.0) * Float64(s) + 0.5)
+                        let bodyH9 = bh9 - headH9
+                        fb.text(fx + (bw9 - tw9) / 2, fy + headH9 + (bodyH9 - th9) / 2, px, t9, UInt32(0xFF6B7A92))
+                    }
                     var r9: Int32 = 0
                     while (r9 < n.rows) {
                         let idx9 = first9 + r9
@@ -419,7 +449,8 @@ extend App {
                     let cur10: String = if (n.sel >= 0 && Int64(n.sel) < Int64(n.options.size)) { n.options[Int64(n.sel)] } else { "" }
                     let ty10 = fy + (bh10 - Int32(textHeight(16.0) * Float64(s) + 0.5)) / 2
                     let fit10 = this.fitText(cur10, 16.0, Float64(n.width) - 26.0)
-                    fb.text(fx + Int32(8.0 * Float64(s)), ty10, px, fit10, UInt32(0xFFDCE6F2))
+                    fb.text(fx + Int32(8.0 * Float64(s)), ty10, px, fit10,
+                        if (n.enabled) { UInt32(0xFFDCE6F2) } else { UInt32(0xFF7C8798) })
                     let ax10 = fx + bw10 - Int32(16.0 * Float64(s))
                     let ay10 = fy + bh10 / 2 - Int32(2.0 * Float64(s))
                     var k10: Int32 = 0

@@ -276,6 +276,9 @@ Assert "clipboard roundtrip (App API)" ($ctCode -eq 0 -and $ctOut -match '\[clip
     $edOut = & $edExe --textarea-test 2>&1 | Out-String
     $edCode = $LASTEXITCODE
     Assert "textarea wrap/insert/undo (App API)" ($edCode -eq 0 -and $edOut -match '\[textarea-test\] ok=true')
+    $wgOut = & $exePath --widget-test 2>&1 | Out-String
+    $wgCode = $LASTEXITCODE
+    Assert "widget api (maxLength/text/scroll) (App API)" ($wgCode -eq 0 -and $wgOut -match '\[widget\] ok=true')
   $scBin = Join-Path $root 'examples\scroll_demo\target\release\bin\main.exe'
   if (-not (Test-Path $scBin)) { & (Join-Path $root 'scripts\build.ps1') | Out-Null }
   $scOut = & $scBin --scroll-test 2>&1 | Out-String

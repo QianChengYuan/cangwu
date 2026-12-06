@@ -49,6 +49,64 @@ extend App {
 
     /* 键盘焦点与快捷键：输入框获得焦点时方向键移动光标/选择，否则方向键调滑块 */
 
+    /* 单行输入框文本：读返回当前内容，写会重置缓冲并把光标放到末尾（供 App API 使用） */
+    /* 在元素树里找第一个输入框（不触发布局/文字度量，避免跨线程调用 GDI） */
+    private func firstTextInputSpec(el: Element): Option<(String, Int32, Bool)> {
+        match (el) {
+            case TextInput(_, ph, ml, pwd) => return Some((ph, ml, pwd))
+            case Column(children) => return this.firstTextInputIn(children)
+            case Row(children) => return this.firstTextInputIn(children)
+            case ScrollView(children, _, _) => return this.firstTextInputIn(children)
+            case _ => return None
+        }
+    }
+
+    private func firstTextInputIn(children: Array<Element>): Option<(String, Int32, Bool)> {
+        for (c in children) {
+            match (this.firstTextInputSpec(c)) {
+                case Some(v) => return Some(v)
+                case None => ()
+            }
+        }
+        return None
+    }
+
+    /* 首个输入框的 maxLength（0=不限） */
+    public func textInputMaxLength(): Int32 {
+        match (this.firstTextInputSpec(this.view())) {
+            case Some((_, ml, _)) => return ml
+            case None => return 0
+        }
+    }
+
+    /* 首个输入框是否为密码框 */
+    public func textInputIsPassword(): Bool {
+        match (this.firstTextInputSpec(this.view())) {
+            case Some((_, _, pwd)) => return pwd
+            case None => return false
+        }
+    }
+
+    public func textInputText(): String {
+        return this.typedText()
+    }
+
+    /* 以「像用户键入」的方式插入文本（走 maxLength 限长与清选区逻辑） */
+    public func insertTextInput(text: String): Unit {
+        this.insertText(text)
+    }
+
+    public func setTextInputText(text: String) {
+        this.typed.clear()
+        for (r in text.runes()) {
+            this.typed.add(String(r))
+        }
+        this.caret = Int32(this.typed.size)
+        this.anchor = this.caret
+        this.scrollLine = 0
+        this.requestRedraw()
+    }
+
     func typedPrefix(n: Int32): String {
         var s = ""
         var i: Int32 = 0
@@ -431,17 +489,43 @@ extend App {
     }
 
 
+    private func inputMaxLength(): Int32 {
+        for (n in this.layoutCache) {
+            if (n.kind == 3) {
+                return n.maxLength
+            }
+        }
+        return 0
+    }
+
     func insertText(text: String): Unit {
         /* 逐字符插入（每个元素一个字符），这样 caret/anchor 是「字符下标」，
          * 粘贴多字文本时不会把整串塞进一个元素导致后续删除/选择错位。 */
         this.removeSelection()
+        /* 按 maxLength 截断待插入文本（0 表示不限） */
+        var incoming = text
+        if (this.inputMaxLength() > 0) {
+            let maxLength = this.inputMaxLength()
+            let room = maxLength - Int32(this.typed.size)
+            if (room <= 0) {
+                return
+            }
+            let rs = ArrayList<Rune>()
+            for (r in text.runes()) {
+                if (Int32(rs.size) >= room) { break }
+                rs.add(r)
+            }
+            var cut = ""
+            for (r in rs) { cut = cut + String(r) }
+            incoming = cut
+        }
         let n = ArrayList<String>()
         var cnt: Int32 = 0
         var inserted = false
         var i: Int32 = 0
         for (ch in this.typed) {
             if (!inserted && i == this.caret) {
-                for (r in text.runes()) {
+                for (r in incoming.runes()) {
                     n.add(String(r))
                     cnt++
                 }

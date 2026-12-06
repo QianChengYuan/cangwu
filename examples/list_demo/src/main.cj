@@ -35,14 +35,14 @@ main(args: Array<String>): Int64 {
 
     let app = App(WindowSpec(title: "苍梧 · 虚拟化列表", width: 760.0, height: 640.0))
     app.setListItems(buildItems())
-    app.setListRows(kRows)
+    app.setListVisibleRows(kRows)
     app.setView(Some({ =>
         column([
             text("虚拟化列表：${app.listItemCount()} 条数据，可见 ${app.listRowCount()} 行"),
             spacer(8.0),
             text("滚轮滚动 / 方向键移动选中 / PageUp·PageDown 翻页 / Enter 输出选中项"),
             spacer(12.0),
-            listView(app.listItemsView(), app.listSelection(), app.listScrollIndex(), app.listRowCount(),
+            listView(app.listItemsSnapshot(), app.listSelection(), app.listRowCount(),
                 { i =>
                     app.setListSelection(i)
                     println("[demo] 点击选中 idx=${app.listSelection()} item=${app.listTextAt(app.listSelection())}")
@@ -59,7 +59,7 @@ main(args: Array<String>): Int64 {
 func runListTest(): Int64 {
     let app = App(WindowSpec(title: "cangwu-list-test"))
     app.setListItems(buildItems())
-    app.setListRows(kRows)
+    app.setListVisibleRows(kRows)
     let ok = AtomicBool(false)
     spawn {
         sleep(Duration.millisecond * 300)
@@ -79,7 +79,7 @@ func runListTest(): Int64 {
         let (f3, l3, _) = app.listVisibleRange()
         println("[list-test] clamp high first=${f3} last=${l3} sel=${app.listSelection()}")
         pass = pass && l3 == kTotal && app.listSelection() == kTotal - 1
-        app.setListRows(20)
+        app.setListVisibleRows(20)
         let (f4, _, _) = app.listVisibleRange()
         println("[list-test] rows20 first=${f4} sel=${app.listSelection()}")
         pass = pass && app.listRowCount() == 20 && f4 == kTotal - 20

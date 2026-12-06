@@ -164,6 +164,28 @@ app.setScrollOffset(120)    // 自动夹到 [0, scrollMax()]
 - 右侧滚动条**可拖动**（按住滑块上下拖；点轨道跳转），滚轮与键盘同样有效；条高按 内容高/视口高 比例计算，最小 18 DIP。
 - 边界：一个窗口一个滚动容器；不支持嵌套滚动、惯性滚动与横向滚动。
 
+### 控件状态与文本输入增强
+
+```cangjie
+button("禁用按钮", { => ... }, enabled: false)          // 禁用态变灰、点击无效
+checkbox("禁用勾选", false, { b => ... }, enabled: false)
+select(["A", "B"], 0, false, { i => ... }, enabled: false)
+
+textInput("", placeholder: "请输入", maxLength: 32)      // 占位提示 + 输入上限
+textInput("", password: true)                            // 逐字符显示为 •
+
+app.setTextInputText("hello")     // 直接改文本（光标置末尾）
+app.insertTextInput("!")          // 像键入一样插入（走 maxLength 限长）
+app.textInputText()               // 读当前文本
+
+app.setListEmptyText("暂无数据")   // 空态文案
+app.scrollToListRow(120)          // 程序化滚动到指定行（夹取边界）
+app.listScrollIndex()             // 当前首行偏移
+app.tableScrollIndex()
+```
+
+边界：禁用态只覆盖按钮/复选框/下拉框（输入类控件没有禁用语义）；`maxLength` 按字符数计（0 表示不限）；`password` 只影响绘制，文本仍以明文保存在内存中。
+
 ### 表格与下拉框
 
 ```cangjie

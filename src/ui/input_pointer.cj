@@ -260,6 +260,14 @@ extend App {
      * 动作模式（Invoke/Toggle）由 C 侧 UIA 桥按 kind 暴露，见 §5.3。 */
 
     func dispatchClick(idx: Int32): Unit {
+        /* 禁用控件不响应点击（按钮/复选框/下拉框有 enabled 语义） */
+        let hitNodes = this.layoutCache
+        if (idx >= 0 && Int64(idx) < Int64(hitNodes.size)) {
+            let hn = hitNodes[Int64(idx)]
+            if (!hn.enabled && (hn.kind == 1 || hn.kind == 4 || hn.kind == 10)) {
+                return
+            }
+        }
         var w: Int32 = 0
         var s: Float32 = 1.0
         this.sizeLock.lock()

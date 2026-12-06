@@ -144,17 +144,17 @@ public enum Element {
     | Column(Array<Element>)
     | Row(Array<Element>)
     | Text(String)
-    | TextInput(String)
-    | Button(String, () -> Unit)
+    | TextInput(String, String, Int32, Bool)  /* value / placeholder / maxLength(0=不限) / password */
+    | Button(String, () -> Unit, Bool)  /* label / onClick / enabled */
     | Spacer(Float32)
-    | Checkbox(String, Bool, (Bool) -> Unit)
+    | Checkbox(String, Bool, (Bool) -> Unit, Bool)
     | Slider(String, Float64, (Float64) -> Unit)
     /* 虚拟化列表：只绘制可见行；sel = 当前选中行，scroll = 首行下标，rows = 可见行数 */
     | ListView(Array<String>, Int32, Int32, Int32, (Int32) -> Unit)
     /* 表格：表头 + 行数据；也按行虚拟化，只画可见行 */
     | Table(Array<String>, Array<Array<String>>, Int32, Int32, Int32, (Int32) -> Unit)
     /* 下拉框：选项、当前选中、是否展开 */
-    | Select(Array<String>, Int32, Bool, (Int32) -> Unit)
+    | Select(Array<String>, Int32, Bool, (Int32) -> Unit, Bool)
     /* 多行文本编辑区：placeholder 为空时显示提示文字；编辑状态由界面层持有（同 TextInput） */
     | TextArea(String)
     /* 通用滚动容器：children 按 Column 布局，视口高 height（DIP），scroll 为首行偏移（DIP） */
@@ -173,20 +173,20 @@ public func text(s: String): Element {
     return Element.Text(s)
 }
 
-public func button(label: String, onClick: () -> Unit): Element {
-    return Element.Button(label, onClick)
+public func button(label: String, onClick: () -> Unit, enabled!: Bool = true): Element {
+    return Element.Button(label, onClick, enabled)
 }
 
-public func textInput(value: String): Element {
-    return Element.TextInput(value)
+public func textInput(value: String, placeholder!: String = "", maxLength!: Int32 = 0, password!: Bool = false): Element {
+    return Element.TextInput(value, placeholder, maxLength, password)
 }
 
 public func spacer(h: Float32): Element {
     return Element.Spacer(h)
 }
 
-public func checkbox(label: String, checked: Bool, onChange: (Bool) -> Unit): Element {
-    return Element.Checkbox(label, checked, onChange)
+public func checkbox(label: String, checked: Bool, onChange: (Bool) -> Unit, enabled!: Bool = true): Element {
+    return Element.Checkbox(label, checked, onChange, enabled)
 }
 
 public func slider(label: String, ratio: Float64, onChange: (Float64) -> Unit): Element {
@@ -194,26 +194,26 @@ public func slider(label: String, ratio: Float64, onChange: (Float64) -> Unit): 
 }
 
 /* 虚拟化列表：items 全量保存，但布局/绘制只处理 [scroll, scroll+rows) 区间 */
-public func listView(items: Array<String>, selected: Int32, scroll: Int32, rows: Int32, onSelect: (Int32) -> Unit): Element {
-    return Element.ListView(items, selected, scroll, rows, onSelect)
+public func listView(items: Array<String>, selected: Int32, rows: Int32, onSelect: (Int32) -> Unit): Element {
+    return Element.ListView(items, selected, 0, rows, onSelect)
 }
 
 /* 表格：columns 为表头，rows 为二维行数据 */
-public func table(headers: Array<String>, rows: Array<Array<String>>, selected: Int32, scroll: Int32, visibleRows: Int32, onSelect: (Int32) -> Unit): Element {
-    return Element.Table(headers, rows, selected, scroll, visibleRows, onSelect)
+public func table(headers: Array<String>, rows: Array<Array<String>>, selected: Int32, visibleRows: Int32, onSelect: (Int32) -> Unit): Element {
+    return Element.Table(headers, rows, selected, 0, visibleRows, onSelect)
 }
 
 /* 下拉框：options 为候选，expanded=true 时展开候选列表 */
-public func select(options: Array<String>, selected: Int32, expanded: Bool, onSelect: (Int32) -> Unit): Element {
-    return Element.Select(options, selected, expanded, onSelect)
+public func select(options: Array<String>, selected: Int32, expanded: Bool, onSelect: (Int32) -> Unit, enabled!: Bool = true): Element {
+    return Element.Select(options, selected, expanded, onSelect, enabled)
 }
 
 public func textArea(placeholder: String): Element {
     return Element.TextArea(placeholder)
 }
 
-public func scrollView(children: Array<Element>, height: Float32, scroll: Int32): Element {
-    return Element.ScrollView(children, height, scroll)
+public func scrollView(children: Array<Element>, height: Float32): Element {
+    return Element.ScrollView(children, height, 0)
 }
 
 /* 布局节点：渲染/命中测试共享（坐标与尺寸均为 DIP） */
@@ -223,7 +223,7 @@ public class LayoutNode {
     public var width: Int32 = 0
     public var height: Int32 = 0
     public var label: String = ""
-    public var kind: Int32 = 0          /* 0 文本 / 1 按钮 / 2 容器 / 3 输入框 / 4 复选框 / 5 滑块 / 6 列表 */
+    public var kind: Int32 = 0          /* 0 文本 / 1 按钮 / 2 容器 / 3 输入框 / 4 复选框 / 5 滑块 / 6 列表 / 7 多行编辑区 / 8 滚动容器 / 9 表格 / 10 下拉框 */
     public var onClick: Option<() -> Unit> = None
     /* 列表专用：items 全量、sel 选中行、scroll 首行、rows 可见行数 */
     public var items: Array<String> = Array<String>()
@@ -231,6 +231,12 @@ public class LayoutNode {
     public var tableRows: Array<Array<String>> = Array<Array<String>>()
     public var options: Array<String> = Array<String>()
     public var expanded: Bool = false
+    /* 禁用态（按钮/复选框/下拉框）：变灰且不响应点击 */
+    public var enabled: Bool = true
+    /* 输入框：占位提示、最大字符数（0=不限）、密码掩码 */
+    public var placeholder: String = ""
+    public var maxLength: Int32 = 0
+    public var password: Bool = false
     /* 裁剪矩形（DIP，供滚动容器裁剪子节点；-1 表示不裁剪） */
     public var clipY0: Int32 = -1
     public var clipY1: Int32 = -1
@@ -277,15 +283,15 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
         case Text(s) =>
             let w = textWidth(s, 16.0)
             return (if (w > availW) { availW } else { w }, textHeight(16.0))
-        case Button(label, _) =>
+        case Button(label, _, _) =>
             let w = textWidth(label, 16.0) + 48.0
             let h = textHeight(16.0) + 20.0
             return (if (w > availW) { availW } else { w }, h)
-        case TextInput(value) =>
+        case TextInput(_, _, _, _) =>
             let w = if (280.0 > availW) { availW } else { 280.0 }
             return (w, textHeight(16.0) * 3.0 + 12.0)
         case Spacer(h) => return (0.0, Float64(h))
-        case Checkbox(label, _, _) => let th = textHeight(16.0)
+        case Checkbox(label, _, _, _) => let th = textHeight(16.0)
             return (32.0 + textWidth(label, 16.0), if (th > 20.0) { th } else { 20.0 })
         case Slider(label, _, _) =>
             return (240.0 + textWidth(label, 16.0), 36.0)
@@ -296,7 +302,7 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
             let w = if (560.0 > availW) { availW } else { 560.0 }
             let rowCount = if (Int64(visibleRows) < Int64(rows.size)) { visibleRows } else { Int32(rows.size) }
             return (w, Float64(rowCount + Int32(1)) * 26.0 + 2.0)
-        case Select(options, _, _, _) =>
+        case Select(options, _, _, _, _) =>
             var ow = 0.0
             for (o in options) {
                 let w = textWidth(o, 16.0)
@@ -362,7 +368,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.label = s
             n.kind = 0
             out.add(n)
-        case TextInput(value) =>
+        case TextInput(value, ph, maxLen, pwd) =>
             let th = textHeight(16.0)
             let n = LayoutNode()
             n.x = x
@@ -371,8 +377,11 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.height = Int32(th * 3.0 + 12.0 + 0.5)
             n.label = value
             n.kind = 3
+            n.placeholder = ph
+            n.maxLength = maxLen
+            n.password = pwd
             out.add(n)
-        case Button(label, onClick) =>
+        case Button(label, onClick, en) =>
             let w = textWidth(label, 16.0) + 48.0
             let h = textHeight(16.0) + 20.0
             let n = LayoutNode()
@@ -383,6 +392,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.label = label
             n.kind = 1
             n.onClick = Some(onClick)
+            n.enabled = en
             out.add(n)
         case Slider(label, _, _) =>
             let n = LayoutNode()
@@ -393,7 +403,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.label = label
             n.kind = 5
             out.add(n)
-        case Checkbox(label, _, _) =>
+        case Checkbox(label, _, onChange, en) =>
             let n = LayoutNode()
             n.x = x
             n.y = y
@@ -401,6 +411,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.height = 20
             n.label = label
             n.kind = 4
+            n.enabled = en
             out.add(n)
         case ListView(items, sel, scroll, rows, onSelect) =>
             let w = if (360.0 > availW) { availW } else { 360.0 }
@@ -432,7 +443,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.rows = visibleRows
             n.onSelect = Some(onSelect)
             out.add(n)
-        case Select(options, sel, expanded, onSelect) =>
+        case Select(options, sel, expanded, onSelect, en) =>
             var ow = 0.0
             for (o in options) {
                 let w2 = textWidth(o, 16.0)
@@ -449,6 +460,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.sel = sel
             n.expanded = expanded
             n.onSelect = Some(onSelect)
+            n.enabled = en
             out.add(n)
         case ScrollView(children, height, scroll) =>
             let n = LayoutNode()

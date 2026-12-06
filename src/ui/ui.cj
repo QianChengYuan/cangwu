@@ -130,6 +130,8 @@ public class App {
     internal var listSel: Int32 = 0
     internal var listScroll: Int32 = 0
     internal var listRows: Int32 = 6
+    internal var listEmptyText: String = "暂无数据"
+    internal var tableEmptyText: String = "暂无数据"
     /* 表格（kind 9）与下拉框（kind 10）状态 */
     internal var tableHeaders: Array<String> = Array<String>()
     internal var tableData: Array<Array<String>> = Array<Array<String>>()

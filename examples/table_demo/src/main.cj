@@ -81,7 +81,7 @@ main(args: Array<String>): Int64 {
         => column([
             text("表格：表头固定，数据行按滚动位置虚拟化（共 500 行）"),
             spacer(8.0),
-            table(headers, rows, app.tableSelection(), 0, 11, {
+            table(headers, rows, app.tableSelection(), 11, {
                 idx => println("[demo] table 选中第 ${idx} 行")
             }),
             spacer(8.0),
