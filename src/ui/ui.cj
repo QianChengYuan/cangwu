@@ -2058,6 +2058,16 @@ public class App {
         }
     }
 
+    /* 不依赖渲染即可发布无障碍快照：布局是纯计算，会话 0 之类没有窗口合成时也能用 */
+    public func publishA11yNow(): String {
+        let nodes = ArrayList<LayoutNode>()
+        let w = if (this.renderW > 0) { Float64(this.renderW) } else { 800.0 }
+        let s = if (this.renderScale > 0.0) { Float64(this.renderScale) } else { 1.0 }
+        layoutTree(this.view(), 24, 24, w / Float64(s), nodes)
+        this.publishA11yFrom(nodes)
+        return this.accessibilitySnapshot()
+    }
+
     /* 渲染：背景渐变 + 元素树（文本/按钮）；只允许渲染线程调用 */
     private func renderFrame(fb: FrameBuffer, w: Int32, h: Int32, s: Float32): Unit {
         if (w <= 0 || h <= 0) {

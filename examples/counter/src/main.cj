@@ -95,26 +95,21 @@ main(args: Array<String>): Int64 {
         }))
         let ok = AtomicBool(false)
         spawn {
-            /* 首帧渲染后才会发布无障碍快照，轮询等待避免抢跑 */
-            var snap = ""
-            var tries: Int32 = 0
-            while (snap.isEmpty() && tries < 120) {
-                sleep(Duration.millisecond * 100)
-                snap = app.accessibilitySnapshot()
-                tries = tries + 1
-            }
+            /* 直接用公开 API 触发一次布局 + 发布：不依赖渲染线程，会话 0 无合成时也能测 */
+            sleep(Duration.millisecond * 200)
+            let snap = app.publishA11yNow()
             var pass = true
             /* 每个控件都要有「名称 + 值分开」的行 */
             pass = pass && snap.contains("kind=3 name=输入框 value=")
             pass = pass && snap.contains("kind=4 name=启用示例开关")
-            pass = pass && snap.contains("state=0") || snap.contains("state=1")
+            pass = pass && (snap.contains("state=0") || snap.contains("state=1"))
             pass = pass && snap.contains("kind=5 name=音量 value=")
             pass = pass && snap.contains("kind=6 name=列表 value=6 项")
             pass = pass && snap.contains("kind=7 name=多行编辑区 value=多行编辑区 A")
             pass = pass && snap.contains("kind=8 name=滚动区域 value=偏移 0 / 上限")
             pass = pass && snap.contains("kind=1 name=按钮 A")
             println("[a11y-test] lines=${snap.split('\n').size - 1}")
-            if (!ok.load()) {
+            if (!pass) {
                 println("[a11y-test] snapshot dump:")
                 for (ln in snap.split('\n')) {
                     if (ln.size > 0) { println("  " + ln) }
