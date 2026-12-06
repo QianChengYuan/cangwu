@@ -148,6 +148,41 @@ int main(int argc, char** argv)
         XFlush(d);
         usleep(600000);
         printf("resize sent\n");
+    } else if (strncmp(mode, "click:", 6) == 0) {
+        /* 任意坐标点击：click:X,Y（DIP 坐标，窗口内） */
+        int cx = 0;
+        int cy = 0;
+        if (sscanf(mode + 6, "%d,%d", &cx, &cy) != 2) {
+            fprintf(stderr, "usage: click:X,Y\n");
+            return 2;
+        }
+        XEvent m;
+        memset(&m, 0, sizeof(m));
+        m.xmotion.type = MotionNotify;
+        m.xmotion.display = d;
+        m.xmotion.window = w;
+        m.xmotion.root = DefaultRootWindow(d);
+        m.xmotion.x = cx;
+        m.xmotion.y = cy;
+        m.xmotion.same_screen = True;
+        XSendEvent(d, w, False, PointerMotionMask, &m);
+        XEvent b;
+        memset(&b, 0, sizeof(b));
+        b.xbutton.type = ButtonPress;
+        b.xbutton.display = d;
+        b.xbutton.window = w;
+        b.xbutton.root = DefaultRootWindow(d);
+        b.xbutton.x = cx;
+        b.xbutton.y = cy;
+        b.xbutton.button = 1;
+        b.xbutton.same_screen = True;
+        XSendEvent(d, w, False, ButtonPressMask, &b);
+        usleep(60000);
+        b.xbutton.type = ButtonRelease;
+        XSendEvent(d, w, False, ButtonReleaseMask, &b);
+        XFlush(d);
+        usleep(300000);
+        printf("click sent at %d,%d\n", cx, cy);
     } else if (strcmp(mode, "keys") == 0) {
         /* 键盘导航回归：Down ×3 → PageDown → Home → End（虚拟化列表的选中移动） */
         send_key(d, w, XK_Down);

@@ -159,6 +159,28 @@ app.setScrollOffset(120)    // 自动夹到 [0, scrollMax()]
 - 状态由调用方持有（`app.scrollOffset()` 作为 `scroll` 参数传入），框架不隐藏滚动位置，便于做联动与持久化。
 - 边界：一个窗口一个滚动容器；不支持嵌套滚动、惯性滚动与横向滚动。
 
+### 表格与下拉框
+
+```cangjie
+app.setTableData(["编号", "名称", "状态", "数量"], rows)   // rows: Array<Array<String>>
+app.setTableVisibleRows(11)                                // 只绘制可见行 + 表头
+let (first, last, total) = app.tableVisibleRange()
+app.setTableSelection(250)                                 // 自动滚动到可见区间
+app.tableCellAt(499, 2)                                    // 单元格取值（越界返回 ""）
+
+app.setSelectOptions(["名称升序", "名称降序", "数量多到少"])
+app.setSelectIndex(1)
+app.selectValue()                                          // "名称降序"
+```
+
+- 表格（`table(headers, rows, selected, scroll, visibleRows, onSelect)`）与列表同构：数据全量保存、
+  只有 `[first, first+visibleRows)` 参与绘制；表头固定、行高 26 DIP、奇偶行底色、右侧按比例滚动条、点击按行选中。
+- 下拉框（`select(options, selected, expanded, onSelect)`）展开时候选列表**叠加绘制在所有节点之上**，
+  点击选项或 `↑↓ + Enter` 选择，`Esc` 收起；候选宽度不足时按宽度截断。
+- 无障碍：表格暴露「N 行，选中第 M 行」，下拉框暴露当前值。
+- 边界：表格列宽均分（暂无手工列宽/排序/多选）；下拉框不滚动、不支持分组。
+
+
 ### 无障碍属性
 
 `App.accessibilitySnapshot()` 返回最近一帧发布的节点摘要（名称 / 值 / 状态分列），双平台都可断言：

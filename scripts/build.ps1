@@ -176,6 +176,17 @@ try {
     }
     Pop-Location
 
+    # 表格与下拉框示例（Table + Select）
+    Push-Location examples\table_demo
+    $tbLog = & $cjpm build 2>&1 | Out-String
+    $tbRc = $LASTEXITCODE
+    if ($tbRc -ne 0) {
+        ($tbLog -split "`n" | Select-Object -Last 20) | ForEach-Object { $_ }
+        Pop-Location
+        throw 'cjpm build failed: examples\table_demo'
+    }
+    Pop-Location
+
     # 滚动容器示例（ScrollView + 自定义视图）
     Push-Location examples\scroll_demo
     $scLog = & $cjpm build 2>&1 | Out-String

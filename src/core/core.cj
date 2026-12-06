@@ -151,6 +151,10 @@ public enum Element {
     | Slider(String, Float64, (Float64) -> Unit)
     /* 虚拟化列表：只绘制可见行；sel = 当前选中行，scroll = 首行下标，rows = 可见行数 */
     | ListView(Array<String>, Int32, Int32, Int32, (Int32) -> Unit)
+    /* 表格：表头 + 行数据；也按行虚拟化，只画可见行 */
+    | Table(Array<String>, Array<Array<String>>, Int32, Int32, Int32, (Int32) -> Unit)
+    /* 下拉框：选项、当前选中、是否展开 */
+    | Select(Array<String>, Int32, Bool, (Int32) -> Unit)
     /* 多行文本编辑区：placeholder 为空时显示提示文字；编辑状态由界面层持有（同 TextInput） */
     | TextArea(String)
     /* 通用滚动容器：children 按 Column 布局，视口高 height（DIP），scroll 为首行偏移（DIP） */
@@ -194,6 +198,16 @@ public func listView(items: Array<String>, selected: Int32, scroll: Int32, rows:
     return Element.ListView(items, selected, scroll, rows, onSelect)
 }
 
+/* 表格：columns 为表头，rows 为二维行数据 */
+public func table(headers: Array<String>, rows: Array<Array<String>>, selected: Int32, scroll: Int32, visibleRows: Int32, onSelect: (Int32) -> Unit): Element {
+    return Element.Table(headers, rows, selected, scroll, visibleRows, onSelect)
+}
+
+/* 下拉框：options 为候选，expanded=true 时展开候选列表 */
+public func select(options: Array<String>, selected: Int32, expanded: Bool, onSelect: (Int32) -> Unit): Element {
+    return Element.Select(options, selected, expanded, onSelect)
+}
+
 public func textArea(placeholder: String): Element {
     return Element.TextArea(placeholder)
 }
@@ -213,6 +227,10 @@ public class LayoutNode {
     public var onClick: Option<() -> Unit> = None
     /* 列表专用：items 全量、sel 选中行、scroll 首行、rows 可见行数 */
     public var items: Array<String> = Array<String>()
+    public var headers: Array<String> = Array<String>()
+    public var tableRows: Array<Array<String>> = Array<Array<String>>()
+    public var options: Array<String> = Array<String>()
+    public var expanded: Bool = false
     /* 裁剪矩形（DIP，供滚动容器裁剪子节点；-1 表示不裁剪） */
     public var clipY0: Int32 = -1
     public var clipY1: Int32 = -1
@@ -274,6 +292,18 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
         case ListView(_, _, _, rows, _) =>
             let w = if (360.0 > availW) { availW } else { 360.0 }
             return (w, Float64(rows) * 28.0 + 2.0)
+        case Table(headers, rows, _, _, visibleRows, _) =>
+            let w = if (560.0 > availW) { availW } else { 560.0 }
+            let rowCount = if (Int64(visibleRows) < Int64(rows.size)) { visibleRows } else { Int32(rows.size) }
+            return (w, Float64(rowCount + Int32(1)) * 26.0 + 2.0)
+        case Select(options, _, _, _) =>
+            var ow = 0.0
+            for (o in options) {
+                let w = textWidth(o, 16.0)
+                if (w > ow) { ow = w }
+            }
+            let w = if (ow + 48.0 > availW) { availW } else { ow + 48.0 }
+            return (w, 30.0)
         case TextArea(_) =>
             let w = if (480.0 > availW) { availW } else { 480.0 }
             return (w, textHeight(16.0) * 10.0 + 16.0)
@@ -376,6 +406,39 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             n.sel = sel
             n.scroll = scroll
             n.rows = rows
+            n.onSelect = Some(onSelect)
+            out.add(n)
+        case Table(headers, rows, sel, scroll, visibleRows, onSelect) =>
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(if (560.0 > availW) { availW } else { 560.0 }) + 0
+            n.height = Int32(Float64(visibleRows + Int32(1)) * 26.0 + 2.0 + 0.5)
+            n.kind = 9
+            n.label = "表格" + " ${rows.size} 行"
+            n.headers = headers
+            n.tableRows = rows
+            n.sel = sel
+            n.scroll = scroll
+            n.rows = visibleRows
+            n.onSelect = Some(onSelect)
+            out.add(n)
+        case Select(options, sel, expanded, onSelect) =>
+            var ow = 0.0
+            for (o in options) {
+                let w2 = textWidth(o, 16.0)
+                if (w2 > ow) { ow = w2 }
+            }
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(if (ow + 48.0 > availW) { availW } else { ow + 48.0 }) + 0
+            n.height = 30
+            n.kind = 10
+            n.label = "下拉框"
+            n.options = options
+            n.sel = sel
+            n.expanded = expanded
             n.onSelect = Some(onSelect)
             out.add(n)
         case ScrollView(children, height, scroll) =>

@@ -42,6 +42,7 @@ if [ "$BUILD" -eq 1 ]; then
   ( cd "$ROOT/examples/list_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
   ( cd "$ROOT/examples/editor_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
   ( cd "$ROOT/examples/scroll_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
+  ( cd "$ROOT/examples/table_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
 fi
 
 if [ -z "${DISPLAY:-}" ]; then
@@ -144,6 +145,25 @@ if ! grep -q "\[scroll-test\] ok=true" "$SCROLL_LOG"; then
   exit 1
 fi
 echo "[smoke] 通用滚动容器通过（内容高 / 视口高 / 偏移夹取）"
+
+# ---- 表格与下拉框：行虚拟化区间 / 边界夹取 / 下拉取值（table_demo 示例）----
+TABLE_BIN="examples/table_demo/target/release/bin/main"
+if [ ! -x "$TABLE_BIN" ]; then
+  echo "[smoke] 缺少 $TABLE_BIN，先构建 table_demo 示例" >&2
+  exit 1
+fi
+TABLE_LOG="$OUT/table.log"
+if ! timeout 30 "$TABLE_BIN" --table-test >"$TABLE_LOG" 2>&1; then
+  echo "[smoke] 表格自检失败：" >&2
+  tail -20 "$TABLE_LOG" >&2
+  exit 1
+fi
+if ! grep -q "\[table-test\] ok=true" "$TABLE_LOG"; then
+  echo "[smoke] 表格断言失败：" >&2
+  tail -20 "$TABLE_LOG" >&2
+  exit 1
+fi
+echo "[smoke] 表格与下拉框通过（500 行虚拟化 / 边界夹取 / 选项切换）"
 
 # ---- 无障碍快照：名称/值/状态分开暴露（counter 示例的 --a11y-test）----
 A11Y_LOG="$OUT/a11y.log"

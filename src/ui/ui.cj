@@ -127,6 +127,20 @@ public class App {
     private var listSel: Int32 = 0
     private var listScroll: Int32 = 0
     private var listRows: Int32 = 6
+    /* 表格（kind 9）与下拉框（kind 10）状态 */
+    private var tableHeaders: Array<String> = Array<String>()
+    private var tableData: Array<Array<String>> = Array<Array<String>>()
+    private var tableSel: Int32 = 0
+    private var tableScroll: Int32 = 0
+    private var tableVisible: Int32 = 6
+    private var selectOptions: Array<String> = Array<String>()
+    private var selectSel: Int32 = 0
+    private var selectOpen: Bool = false
+    private var selectOnSelect: Option<(Int32) -> Unit> = None
+    private var tableOnSelect: Option<(Int32) -> Unit> = None
+    private var selPopupX: Float32 = 0.0
+    private var selPopupY: Float32 = 0.0
+    private var selPopupW: Float32 = 0.0
 
     public init(spec: WindowSpec) {
         this.token = createApp(spec.title,
@@ -255,13 +269,21 @@ public class App {
                 let (x, y) = (e.fx, e.fy)
                 this.pressedX = x
                 this.pressedY = y
+                if (this.selectOpen) {
+                    let chosen = this.selectOptionAt(x, y)
+                    if (chosen >= 0) {
+                        this.setSelectIdx(chosen)
+                        this.pressedIdx = -1
+                        return
+                    }
+                }
                 this.pressedIdx = this.hitTest(x, y)
                 if (this.pressedIdx >= 0) {
                     let nodes = ArrayList<LayoutNode>()
                     this.sizeLock.lock()
                     let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
                     layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
-                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6 || nodes[Int64(this.pressedIdx)].kind == 7)) {
+                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6 || nodes[Int64(this.pressedIdx)].kind == 7 || nodes[Int64(this.pressedIdx)].kind == 9 || nodes[Int64(this.pressedIdx)].kind == 10)) {
                         let node = nodes[Int64(this.pressedIdx)]
                         this.focusIdx = this.focusableIndex(nodes, this.pressedIdx)
                         println("[focus] control #${this.focusIdx} kind=${node.kind}")
@@ -327,7 +349,20 @@ public class App {
                         this.sizeLock.lock()
                         let (w2, s2) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
                         layoutTree(this.view(), 24, 24, Float64(w2) / Float64(s2), nodes2)
-                        if (widx >= 0 && Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 6) {
+                        if (widx >= 0 && Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 9) {
+                            /* 表格滚轮：改首行，选中行不动 */
+                            let n9 = Int32(this.tableData.size)
+                            let maxS9: Int32 = if (n9 > this.tableVisible) { n9 - this.tableVisible } else { 0 }
+                            var d9: Int32 = if (e.c > 0) { -1 } else { 1 }
+                            if (e.c >= 3 || e.c <= -3) { d9 = d9 * 2 }
+                            var v9 = nodes2[Int64(widx)].scroll + d9
+                            if (v9 < 0) { v9 = 0 }
+                            if (v9 > maxS9) { v9 = maxS9 }
+                            this.tableScroll = v9
+                            println("[table] scroll first=${v9} rows=${this.tableVisible} total=${n9}")
+                            this.requestRedraw()
+                            scrolled = true
+                        } else if (widx >= 0 && Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 6) {
                             /* 列表滚轮：只改首行下标，选中行不变 */
                             let n = Int32(this.listItems.size)
                             let maxS: Int32 = if (n > this.listRows) { n - this.listRows } else { 0 }
@@ -488,6 +523,36 @@ public class App {
                 if (this.listSel >= 0 && this.listSel < Int32(this.listItems.size)) {
                     println("[list] activate idx=${this.listSel} item=${this.listItems[Int64(this.listSel)]}")
                 }
+                return
+            }
+        }
+        if (this.focusIsTable()) {
+            if (vk == 38) { this.moveTableSel(-1); return }
+            if (vk == 40) { this.moveTableSel(1); return }
+            if (vk == 33) { this.moveTableSel(-this.tableVisible); return }
+            if (vk == 34) { this.moveTableSel(this.tableVisible); return }
+            if (vk == 36) { this.setTableSel(0); return }
+            if (vk == 35) { this.setTableSel(Int32(this.tableData.size) - 1); return }
+            if (vk == 13) {
+                println("[table] activate idx=${this.tableSel}")
+                return
+            }
+        }
+        if (this.focusIsSelect()) {
+            if (vk == 38 || vk == 40) {
+                let d10: Int32 = if (vk == 38) { -1 } else { 1 }
+                this.moveSelect(d10)
+                return
+            }
+            if (vk == 13 || vk == 32) {
+                this.selectOpen = !this.selectOpen
+                println("[select] expanded=${this.selectOpen} idx=${this.selectSel}")
+                this.requestRedraw()
+                return
+            }
+            if (vk == 27 && this.selectOpen) {
+                this.selectOpen = false
+                this.requestRedraw()
                 return
             }
         }
@@ -982,7 +1047,7 @@ public class App {
         layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
+            if (this.isFocusableKind(n.kind)) {
                 if (k == this.focusIdx) {
                     return n.kind == 6
                 }
@@ -990,6 +1055,158 @@ public class App {
             }
         }
         return false
+    }
+
+    /* ---- 表格（kind 9）---- */
+
+    private func tableFirstRow(n: LayoutNode): Int32 {
+        if (n.scroll < 0) { return 0 }
+        let last = Int32(n.tableRows.size) - n.rows
+        if (last < 0) { return 0 }
+        return if (n.scroll > last) { last } else { n.scroll }
+    }
+
+    private func ensureTableVisible(): Unit {
+        let n = Int32(this.tableData.size)
+        if (n <= 0) { return }
+        if (this.tableSel >= n) { this.tableSel = n - 1 }
+        if (this.tableSel < 0) { this.tableSel = 0 }
+        let maxScroll: Int32 = if (n > this.tableVisible) { n - this.tableVisible } else { 0 }
+        if (this.tableSel < this.tableScroll) { this.tableScroll = this.tableSel }
+        if (this.tableSel >= this.tableScroll + this.tableVisible) { this.tableScroll = this.tableSel - this.tableVisible + 1 }
+        if (this.tableScroll < 0) { this.tableScroll = 0 }
+        if (this.tableScroll > maxScroll) { this.tableScroll = maxScroll }
+    }
+
+    private func setTableSel(idx: Int32): Unit {
+        let n = Int32(this.tableData.size)
+        if (n <= 0) { return }
+        var v = idx
+        if (v < 0) { v = 0 }
+        if (v >= n) { v = n - 1 }
+        this.tableSel = v
+        this.ensureTableVisible()
+        println("[table] select idx=${this.tableSel} scroll=${this.tableScroll}")
+        this.requestRedraw()
+    }
+
+    private func moveTableSel(d: Int32): Unit {
+        this.setTableSel(this.tableSel + d)
+    }
+
+    private func focusIsTable(): Bool {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (this.isFocusableKind(n.kind)) {
+                if (k == this.focusIdx) {
+                    return n.kind == 9
+                }
+                k++
+            }
+        }
+        return false
+    }
+
+    public func tableVisibleRange(): (Int32, Int32, Int32) {
+        let total = Int32(this.tableData.size)
+        var first = this.tableScroll
+        if (first < 0) { first = 0 }
+        var last = first + this.tableVisible
+        if (last > total) { last = total }
+        return (first, last, total)
+    }
+
+    /* ---- 下拉框（kind 10）---- */
+
+    private func isFocusableKind(k: Int32): Bool {
+        return k == 1 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7 || k == 9 || k == 10
+    }
+
+    private func focusIsSelect(): Bool {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (this.isFocusableKind(n.kind)) {
+                if (k == this.focusIdx) {
+                    return n.kind == 10
+                }
+                k++
+            }
+        }
+        return false
+    }
+
+    private func selectOptionAt(x: Float32, y: Float32): Int32 {
+        if (!this.selectOpen) { return -1 }
+        if (x < this.selPopupX || x > this.selPopupX + this.selPopupW) { return -1 }
+        let row = Int32((Float64(y) - Float64(this.selPopupY)) / 24.0)
+        if (row < 0) { return -1 }
+        if (Int64(row) >= Int64(this.selectOptions.size)) { return -1 }
+        return row
+    }
+
+    private func notifySelect(idx: Int32): Unit {
+        match (this.selectOnSelect) {
+            case Some(f) => f(idx)
+            case None => ()
+        }
+    }
+
+    private func setSelectIdx(idx: Int32): Unit {
+        let n = Int32(this.selectOptions.size)
+        if (n <= 0) { return }
+        var v = idx
+        if (v < 0) { v = 0 }
+        if (v >= n) { v = n - 1 }
+        this.selectSel = v
+        this.selectOpen = false
+        println("[select] choose idx=${v} value=${this.selectOptions[Int64(v)]}")
+        this.notifySelect(v)
+        this.requestRedraw()
+    }
+
+    private func moveSelect(d: Int32): Unit {
+        let n = Int32(this.selectOptions.size)
+        if (n <= 0) { return }
+        var v = this.selectSel + d
+        if (v < 0) { v = 0 }
+        if (v >= n) { v = n - 1 }
+        this.selectSel = v
+        this.selectOpen = true
+        println("[select] move idx=${v} value=${this.selectOptions[Int64(v)]}")
+        this.notifySelect(v)
+        this.requestRedraw()
+    }
+
+    /* 候选列表画在所有节点之上，避免被后续节点覆盖 */
+    private func drawSelectPopup(fb: FrameBuffer, s: Float32): Unit {
+        if (!this.selectOpen) { return }
+        if (this.selectOptions.size == 0) { return }
+        let x = Int32(Float64(this.selPopupX) * Float64(s) + 0.5)
+        let y = Int32(Float64(this.selPopupY) * Float64(s) + 0.5)
+        let w = Int32(Float64(this.selPopupW) * Float64(s) + 0.5)
+        let rowH = Int32(24.0 * Float64(s) + 0.5)
+        let h = rowH * Int32(this.selectOptions.size)
+        fb.fillRect(x, y, w, h, UInt32(0xFF10151F))
+        fb.fillRect(x, y, w, Int32(1.0 * Float64(s)), UInt32(0xFF3A4556))
+        var i: Int32 = 0
+        for (o in this.selectOptions) {
+            let ry = y + i * rowH
+            if (i == this.selectSel) {
+                fb.fillRect(x + 1, ry, w - 2, rowH, UInt32(0xFF2B5A8C))
+            }
+            let ty = ry + (rowH - Int32(textHeight(16.0) * Float64(s) + 0.5)) / 2
+            let fit = this.fitText(o, 16.0, Float64(this.selPopupW) - 20.0)
+            fb.text(x + Int32(10.0 * Float64(s)), ty, Int32(16.0 * Float64(s) + 0.5), fit, UInt32(0xFFDCE6F2))
+            i++
+        }
     }
 
     /* 当前列表的可视区间（供 --list-test 与冒烟断言使用） */
@@ -1005,7 +1222,7 @@ public class App {
         var i: Int32 = 0
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
+            if (this.isFocusableKind(n.kind)) {
                 if (i == nodeIdx) {
                     return k
                 }
@@ -1024,7 +1241,7 @@ public class App {
         var i: Int32 = 0
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
+            if (this.isFocusableKind(n.kind)) {
                 if (k == this.focusIdx) {
                     return n.kind == 3
                 }
@@ -1042,7 +1259,7 @@ public class App {
         var c: Int32 = 0
         var i: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) { c++ }
+            if (this.isFocusableKind(n.kind)) { c++ }
         }
         return c
     }
@@ -1549,12 +1766,86 @@ public class App {
         layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
+            if (this.isFocusableKind(n.kind)) {
                 if (k == this.focusIdx) { return n.kind == 7 }
                 k++
             }
         }
         return false
+    }
+
+    /* ---- 表格 API ---- */
+
+    public func setTableData(headers: Array<String>, rows: Array<Array<String>>): Unit {
+        this.tableHeaders = headers
+        this.tableData = rows
+        if (Int64(this.tableSel) >= Int64(rows.size)) {
+            this.tableSel = if (rows.size > 0) { Int32(rows.size) - Int32(1) } else { Int32(0) }
+        }
+        this.tableScroll = 0
+        this.ensureTableVisible()
+        this.requestRedraw()
+    }
+
+    public func setTableVisibleRows(rows: Int32): Unit {
+        this.tableVisible = if (rows > 0) { rows } else { Int32(1) }
+        this.ensureTableVisible()
+        this.requestRedraw()
+    }
+
+    public func tableSelection(): Int32 {
+        return this.tableSel
+    }
+
+    public func setTableSelection(idx: Int32): Unit {
+        this.setTableSel(idx)
+    }
+
+    public func tableRowCount(): Int32 {
+        return Int32(this.tableData.size)
+    }
+
+    public func tableColumnCount(): Int32 {
+        return Int32(this.tableHeaders.size)
+    }
+
+    public func tableCellAt(row: Int32, col: Int32): String {
+        if (row < 0 || Int64(row) >= Int64(this.tableData.size)) { return "" }
+        let r = this.tableData[Int64(row)]
+        if (col < 0 || Int64(col) >= Int64(r.size)) { return "" }
+        return r[Int64(col)]
+    }
+
+    /* ---- 下拉框 API ---- */
+
+    public func setSelectOptions(options: Array<String>): Unit {
+        this.selectOptions = options
+        if (Int64(this.selectSel) >= Int64(options.size)) { this.selectSel = 0 }
+        this.requestRedraw()
+    }
+
+    public func selectIndex(): Int32 {
+        return this.selectSel
+    }
+
+    public func setSelectIndex(idx: Int32): Unit {
+        this.setSelectIdx(idx)
+    }
+
+    public func selectValue(): String {
+        if (this.selectSel >= 0 && Int64(this.selectSel) < Int64(this.selectOptions.size)) {
+            return this.selectOptions[Int64(this.selectSel)]
+        }
+        return ""
+    }
+
+    public func setSelectExpanded(v: Bool): Unit {
+        this.selectOpen = v
+        this.requestRedraw()
+    }
+
+    public func selectIsExpanded(): Bool {
+        return this.selectOpen
     }
 
     /* ---- 多行区公开 API（供示例与 --textarea-test 使用）---- */
@@ -1644,7 +1935,7 @@ public class App {
                 i++
                 continue
             }
-            if ((n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
+            if (this.isFocusableKind(n.kind) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
                 Float64(yd) >= Float64(n.y) && Float64(yd) <= Float64(n.y + n.height)) {
                 return i
             }
@@ -1678,6 +1969,12 @@ public class App {
                     out.add(CwA11yNode(6, n.x, n.y, n.width, n.height, "列表", "${n.items.size} 项${selTxt}", 0))
                 case 7 =>
                     out.add(CwA11yNode(7, n.x, n.y, n.width, n.height, "多行编辑区", taText, 0))
+                case 9 =>
+                    let selTxt9 = if (n.sel >= 0) { "，选中第 ${n.sel + 1} 行" } else { "" }
+                    out.add(CwA11yNode(9, n.x, n.y, n.width, n.height, "表格", "${n.tableRows.size} 行${selTxt9}", 0))
+                case 10 =>
+                    let cur10 = if (n.sel >= 0 && Int64(n.sel) < Int64(n.options.size)) { n.options[Int64(n.sel)] } else { "" }
+                    out.add(CwA11yNode(10, n.x, n.y, n.width, n.height, "下拉框", cur10, 0))
                 case 8 =>
                     let (content, viewport) = this.scrollMetrics()
                     let maxOff: Int32 = if (content > viewport) { content - viewport } else { Int32(0) }
@@ -1729,6 +2026,26 @@ public class App {
                 if (row >= rows) { row = rows - 1 }
                 this.listScroll = first
                 this.setListSel(first + row)
+            } else if (node.kind == 9) {
+                /* 表格：点中哪一行就选中哪一行（表头占一行高） */
+                let rows9: Int32 = if (node.rows > 0) { node.rows } else { Int32(1) }
+                let first9 = this.tableFirstRow(node)
+                var row9 = Int32((Float64(this.pressedY) - Float64(node.y) - 26.0) / 26.0)
+                if (row9 < 0) { row9 = 0 }
+                if (row9 >= rows9) { row9 = rows9 - 1 }
+                this.tableScroll = first9
+                this.setTableSel(first9 + row9)
+                match (this.tableOnSelect) {
+                    case Some(f) => f(this.tableSel)
+                    case None => ()
+                }
+            } else if (node.kind == 10) {
+                this.selectOpen = !this.selectOpen
+                this.selectOptions = node.options
+                this.selectSel = node.sel
+                this.selectOnSelect = node.onSelect
+                println("[select] expanded=${this.selectOpen} idx=${this.selectSel} options=${this.selectOptions.size}")
+                this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height + 24 * Int32(node.options.size)))
             } else if (node.kind == 4) {
                 this.onCheckChange(!this.checked)
                 this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
@@ -1914,6 +2231,90 @@ public class App {
                         let thumbY = fy + 2 + Int32(Float64(bh6 - 4 - thumbH) * Float64(first) / Float64(maxScroll))
                         fb.fillRect(trackX, thumbY, trackW, thumbH, UInt32(0xFF5B8DB8))
                     }
+                case 9 =>
+                    /* 表格：表头固定，数据行只画可见区间 */
+                    let bw9 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let bh9 = Int32(Float64(n.height) * Float64(s) + 0.5)
+                    let rowH9 = Int32(26.0 * Float64(s) + 0.5)
+                    let headH9 = rowH9
+                    fb.fillRect(fx, fy, bw9, bh9, UInt32(0xFF161C28))
+                    fb.fillRect(fx, fy, bw9, headH9, UInt32(0xFF1B2230))
+                    let cols9 = Int32(n.headers.size)
+                    let colW9: Int32 = if (cols9 > 0) { bw9 / Int32(cols9) } else { bw9 }
+                    var c9: Int32 = 0
+                    while (c9 < cols9) {
+                        let cx9 = fx + c9 * colW9
+                        let fit9 = this.fitText(n.headers[Int64(c9)], 16.0, Float64(colW9) / Float64(s) - 12.0)
+                        fb.text(cx9 + Int32(8.0 * Float64(s)), fy + Int32(4.0 * Float64(s)), px, fit9, UInt32(0xFF9FB3C8))
+                        if (c9 > 0) {
+                            fb.fillRect(cx9, fy, Int32(1.0 * Float64(s)), bh9, UInt32(0xFF232A38))
+                        }
+                        c9++
+                    }
+                    fb.fillRect(fx, fy + headH9, bw9, Int32(1.0 * Float64(s)), UInt32(0xFF3A4556))
+                    let first9 = this.tableFirstRow(n)
+                    let total9 = Int32(n.tableRows.size)
+                    var r9: Int32 = 0
+                    while (r9 < n.rows) {
+                        let idx9 = first9 + r9
+                        if (idx9 >= total9) { break }
+                        let ry9 = fy + headH9 + r9 * rowH9
+                        if (idx9 == n.sel) {
+                            fb.fillRect(fx + 1, ry9, bw9 - 2, rowH9, UInt32(0xFF2B5A8C))
+                        } else if (r9 % 2 == 1) {
+                            fb.fillRect(fx + 1, ry9, bw9 - 2, rowH9, UInt32(0xFF1A2130))
+                        }
+                        let rowVals9 = n.tableRows[Int64(idx9)]
+                        var c9b: Int32 = 0
+                        while (c9b < cols9) {
+                            let cell9: String = if (Int64(c9b) < Int64(rowVals9.size)) { rowVals9[Int64(c9b)] } else { "" }
+                            let fitCell = this.fitText(cell9, 16.0, Float64(colW9) / Float64(s) - 12.0)
+                            let ty9 = ry9 + (rowH9 - Int32(textHeight(16.0) * Float64(s) + 0.5)) / 2
+                            fb.text(fx + c9b * colW9 + Int32(8.0 * Float64(s)), ty9, px, fitCell, UInt32(0xFFDCE6F2))
+                            c9b++
+                        }
+                        r9++
+                    }
+                    if (total9 > n.rows) {
+                        let trkW9 = Int32(4.0 * Float64(s))
+                        let trkX9 = fx + bw9 - trkW9 - Int32(2.0 * Float64(s))
+                        let trkY9 = fy + headH9 + Int32(2.0 * Float64(s))
+                        let trkH9 = bh9 - headH9 - Int32(4.0 * Float64(s))
+                        fb.fillRect(trkX9, trkY9, trkW9, trkH9, UInt32(0xFF232A38))
+                        let maxS9: Int32 = if (total9 > n.rows) { total9 - n.rows } else { Int32(1) }
+                        let thumbH9 = Int32(Float64(trkH9) * Float64(n.rows) / Float64(total9))
+                        let thumbY9 = trkY9 + Int32(Float64(trkH9 - thumbH9) * Float64(first9) / Float64(maxS9))
+                        fb.fillRect(trkX9, thumbY9, trkW9, thumbH9, UInt32(0xFF5B8DB8))
+                    }
+                case 10 =>
+                    /* 下拉框：边框 + 当前值 + 展开箭头；候选列表在 drawSelectPopup 里叠加绘制 */
+                    let bw10 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let bh10 = Int32(Float64(n.height) * Float64(s) + 0.5)
+                    fb.fillRect(fx, fy, bw10, bh10, UInt32(0xFF151A24))
+                    let border10 = if (this.selectOpen && this.focusIsSelect()) { UInt32(0xFFFFD166) } else { UInt32(0xFF3A4556) }
+                    let bt10 = Int32(1.5 * Float64(s))
+                    let bw10b: Int32 = if (bt10 > 0) { bt10 } else { 1 }
+                    fb.fillRect(fx, fy, bw10, bw10b, border10)
+                    fb.fillRect(fx, fy + bh10 - bw10b, bw10, bw10b, border10)
+                    fb.fillRect(fx, fy, bw10b, bh10, border10)
+                    fb.fillRect(fx + bw10 - bw10b, fy, bw10b, bh10, border10)
+                    let cur10: String = if (n.sel >= 0 && Int64(n.sel) < Int64(n.options.size)) { n.options[Int64(n.sel)] } else { "" }
+                    let ty10 = fy + (bh10 - Int32(textHeight(16.0) * Float64(s) + 0.5)) / 2
+                    let fit10 = this.fitText(cur10, 16.0, Float64(n.width) - 26.0)
+                    fb.text(fx + Int32(8.0 * Float64(s)), ty10, px, fit10, UInt32(0xFFDCE6F2))
+                    let ax10 = fx + bw10 - Int32(16.0 * Float64(s))
+                    let ay10 = fy + bh10 / 2 - Int32(2.0 * Float64(s))
+                    var k10: Int32 = 0
+                    while (k10 < 4) {
+                        let rowW = Int32(8.0 * Float64(s)) - k10 * Int32(2.0 * Float64(s))
+                        fb.fillRect(ax10 + k10 * Int32(1.0 * Float64(s)), ay10 + k10 * Int32(2.0 * Float64(s)), rowW, Int32(2.0 * Float64(s)), UInt32(0xFF9FB3C8))
+                        k10 = k10 + 1
+                    }
+                    if (n.expanded) {
+                        this.selPopupX = Float32(n.x)
+                        this.selPopupY = Float32(n.y + n.height + 2)
+                        this.selPopupW = Float32(n.width)
+                    }
                 case 7 =>
                     /* 多行编辑区：只画 [scroll, scroll+rows) 的可见行 */
                     let bw7 = Int32(Float64(n.width) * Float64(s) + 0.5)
@@ -2018,6 +2419,7 @@ public class App {
                 }
             }
         }
+        this.drawSelectPopup(fb, s)
     }
 
     /*

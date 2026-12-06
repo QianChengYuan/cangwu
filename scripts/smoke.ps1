@@ -281,6 +281,11 @@ Assert "clipboard roundtrip (App API)" ($ctCode -eq 0 -and $ctOut -match '\[clip
   $scOut = & $scBin --scroll-test 2>&1 | Out-String
   $scCode = $LASTEXITCODE
   Assert "scroll view clamp (App API)" ($scCode -eq 0 -and $scOut -match '\[scroll-test\] ok=true')
+$tableExe = Join-Path $root "examples\table_demo\target\release\bin\main.exe"
+if (-not (Test-Path $tableExe)) { & (Join-Path $root "scripts\build.ps1") | Out-Null }
+$tableOut = & $tableExe --table-test 2>&1 | Out-String
+$tableRc = $LASTEXITCODE
+Assert "table virtualization + select (App API)" ($tableRc -eq 0 -and $tableOut -match '\[table-test\] ok=true')
   $a11yOut = & $exePath --a11y-test 2>&1 | Out-String
   $a11yCode = $LASTEXITCODE
   Assert "a11y snapshot name/value (App API)" ($a11yCode -eq 0 -and $a11yOut -match '\[a11y-test\] ok=true')
