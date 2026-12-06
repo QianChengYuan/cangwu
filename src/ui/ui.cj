@@ -100,6 +100,8 @@ public class App {
     private var taAnchor: Int32 = 0
     private var taScroll: Int32 = 0
     private var taRows: Int32 = 10
+    /* 通用滚动容器的偏移（DIP）：MVP 一个窗口一个滚动容器，与输入框/多行区一致 */
+    private var scrollY: Int32 = 0
     private var taUndo: ArrayList<EditState> = ArrayList<EditState>()
     private var taRedo: ArrayList<EditState> = ArrayList<EditState>()
 
@@ -303,6 +305,21 @@ public class App {
                 case PointerWheel =>
                     let widx = this.hitTest(e.fx, e.fy)
                     var scrolled = false
+                    let svIdx = this.scrollNodeAt(e.fx, e.fy)
+                    if (svIdx >= 0) {
+                        /* 通用滚动容器：滚轮一次 40 DIP，按内容高度夹取 */
+                        let dir: Int32 = if (e.c > 0) { -1 } else { 1 }
+                        let step: Int32 = if (e.c >= 3 || e.c <= -3) { 80 } else { 40 }
+                        let before = this.scrollY
+                        this.setScrollOffset(this.scrollY + dir * step)
+                        if (getVariable("CW_DEBUG_WHEEL") == Some("1")) {
+                            println("[wheel] sv=${svIdx} before=${before} after=${this.scrollY} max=${this.scrollMax()}")
+                        }
+                        if (before != this.scrollY) {
+                            println("[scroll] offset=${this.scrollY} max=${this.scrollMax()}")
+                        }
+                        scrolled = true
+                    }
                     if (widx >= 0) {
                         let nodes2 = ArrayList<LayoutNode>()
                         this.sizeLock.lock()
@@ -1458,6 +1475,70 @@ public class App {
         this.requestRedraw()
     }
 
+    /* ---- 通用滚动容器 ---- */
+
+    /* 命中点所在滚动容器的节点下标；空白区域也要能滚，所以单独查 kind 8 */
+    private func scrollNodeAt(x: Float32, y: Float32): Int32 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return -1 }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var i: Int32 = 0
+        for (n in nodes) {
+            if (n.kind == 8 && Float64(x) >= Float64(n.x) && Float64(x) <= Float64(n.x + n.width) &&
+                Float64(y) >= Float64(n.y) && Float64(y) <= Float64(n.y + n.height)) {
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    /* 内容高写在内核节点的 sel 上（见 core.cj 的 ScrollView 布局） */
+    private func scrollMetrics(): (Int32, Int32) {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return (0, 0) }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        for (n in nodes) {
+            if (n.kind == 8) { return (n.sel, n.height) }
+        }
+        return (0, 0)
+    }
+
+    public func scrollMax(): Int32 {
+        let (content, viewport) = this.scrollMetrics()
+        return if (content > viewport) { content - viewport } else { 0 }
+    }
+
+    public func scrollOffset(): Int32 {
+        return this.scrollY
+    }
+
+    public func scrollContentHeight(): Int32 {
+        let (content, _) = this.scrollMetrics()
+        return content
+    }
+
+    public func scrollViewportHeight(): Int32 {
+        let (_, viewport) = this.scrollMetrics()
+        return viewport
+    }
+
+    /* 设置滚动偏移（DIP），自动夹到 [0, content-viewport] */
+    public func setScrollOffset(v: Int32): Unit {
+        var off = v
+        if (off < 0) { off = 0 }
+        let maxOff = this.scrollMax()
+        if (off > maxOff) { off = maxOff }
+        if (off != this.scrollY) {
+            this.scrollY = off
+            this.requestRedraw()
+        }
+    }
+
     /* 多行区键盘焦点：focusIdx 指向的节点是 kind==7 */
     private func focusIsTextArea(): Bool {
         let nodes = ArrayList<LayoutNode>()
@@ -1556,6 +1637,11 @@ public class App {
         }
         var i: Int32 = 0
         for (n in nodes) {
+            /* 被滚动容器裁掉的部分不可点 */
+            if (n.clipY0 >= 0 && (n.y + n.height <= n.clipY0 || n.y >= n.clipY1)) {
+                i++
+                continue
+            }
             if ((n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
                 Float64(yd) >= Float64(n.y) && Float64(yd) <= Float64(n.y + n.height)) {
                 return i
@@ -1659,6 +1745,11 @@ public class App {
         this.publishA11yFrom(nodes)
         var i: Int32 = 0
         for (n in nodes) {
+            /* 滚动容器：子节点超出视口的部分不画 */
+            if (n.clipY0 >= 0 && (n.y + n.height <= n.clipY0 || n.y >= n.clipY1)) {
+                i++
+                continue
+            }
             let px: Int32 = Int32(16.0 * Float64(s) + 0.5)
             let fx = Int32(Float64(n.x) * Float64(s) + 0.5)
             let fy = Int32(Float64(n.y) * Float64(s) + 0.5)
@@ -1872,6 +1963,21 @@ public class App {
                         fb.fillRect(trkX, fy + 2, trkW, bh7 - 4, UInt32(0xFF232A38))
                         let thumbH = Int32(Float64(bh7 - 4) * Float64(rows7) / Float64(lines7.size))
                         let thumbY = fy + 2 + Int32(Float64(bh7 - 4 - thumbH) * Float64(first7) / Float64(maxS7))
+                        fb.fillRect(trkX, thumbY, trkW, thumbH, UInt32(0xFF5B8DB8))
+                    }
+                case 8 =>
+                    /* 滚动容器：背景 + 右侧滚动条；子节点各自按 clip 绘制 */
+                    let bw8 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let bh8 = Int32(Float64(n.height) * Float64(s) + 0.5)
+                    fb.fillRect(fx, fy, bw8, bh8, UInt32(0xFF121722))
+                    let contentH: Int32 = if (n.sel > n.height) { n.sel } else { Int32(1) }
+                    if (n.sel > n.height) {
+                        let trkW = Int32(4.0 * Float64(s))
+                        let trkX = fx + bw8 - trkW - Int32(2.0 * Float64(s))
+                        fb.fillRect(trkX, fy + 2, trkW, bh8 - 4, UInt32(0xFF232A38))
+                        let maxOff: Int32 = if (contentH > n.height) { contentH - n.height } else { Int32(1) }
+                        let thumbH = Int32(Float64(bh8 - 4) * Float64(n.height) / Float64(contentH))
+                        let thumbY = fy + 2 + Int32(Float64(bh8 - 4 - thumbH) * Float64(this.scrollY) / Float64(maxOff))
                         fb.fillRect(trkX, thumbY, trkW, thumbH, UInt32(0xFF5B8DB8))
                     }
                 case _ => ()

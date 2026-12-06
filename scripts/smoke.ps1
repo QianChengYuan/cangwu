@@ -258,6 +258,11 @@ Assert "clipboard roundtrip (App API)" ($ctCode -eq 0 -and $ctOut -match '\[clip
     $edOut = & $edExe --textarea-test 2>&1 | Out-String
     $edCode = $LASTEXITCODE
     Assert "textarea wrap/insert/undo (App API)" ($edCode -eq 0 -and $edOut -match '\[textarea-test\] ok=true')
+  $scBin = Join-Path $root 'examples\scroll_demo\target\release\bin\main.exe'
+  if (-not (Test-Path $scBin)) { & (Join-Path $root 'scripts\build.ps1') | Out-Null }
+  $scOut = & $scBin --scroll-test 2>&1 | Out-String
+  $scCode = $LASTEXITCODE
+  Assert "scroll view clamp (App API)" ($scCode -eq 0 -and $scOut -match '\[scroll-test\] ok=true')
 
 foreach ($b in $list) { Run-One $b.l $b.b }
     Remove-Item Env:CW_BACKEND -ErrorAction SilentlyContinue

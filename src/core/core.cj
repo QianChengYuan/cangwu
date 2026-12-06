@@ -153,6 +153,8 @@ public enum Element {
     | ListView(Array<String>, Int32, Int32, Int32, (Int32) -> Unit)
     /* 多行文本编辑区：placeholder 为空时显示提示文字；编辑状态由界面层持有（同 TextInput） */
     | TextArea(String)
+    /* 通用滚动容器：children 按 Column 布局，视口高 height（DIP），scroll 为首行偏移（DIP） */
+    | ScrollView(Array<Element>, Float32, Int32)
 }
 
 public func column(children: Array<Element>): Element {
@@ -196,6 +198,10 @@ public func textArea(placeholder: String): Element {
     return Element.TextArea(placeholder)
 }
 
+public func scrollView(children: Array<Element>, height: Float32, scroll: Int32): Element {
+    return Element.ScrollView(children, height, scroll)
+}
+
 /* 布局节点：渲染/命中测试共享（坐标与尺寸均为 DIP） */
 public class LayoutNode {
     public var x: Int32 = 0
@@ -207,6 +213,9 @@ public class LayoutNode {
     public var onClick: Option<() -> Unit> = None
     /* 列表专用：items 全量、sel 选中行、scroll 首行、rows 可见行数 */
     public var items: Array<String> = Array<String>()
+    /* 裁剪矩形（DIP，供滚动容器裁剪子节点；-1 表示不裁剪） */
+    public var clipY0: Int32 = -1
+    public var clipY1: Int32 = -1
     public var sel: Int32 = -1
     public var scroll: Int32 = 0
     public var rows: Int32 = 0
@@ -268,6 +277,14 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
         case TextArea(_) =>
             let w = if (480.0 > availW) { availW } else { 480.0 }
             return (w, textHeight(16.0) * 10.0 + 16.0)
+        case ScrollView(children, height, _) =>
+            var cw = 0.0
+            for (c in children) {
+                let (w0, _) = measure(c, availW)
+                if (w0 > cw) { cw = w0 }
+            }
+            /* 右侧留 6 DIP 给滚动条 */
+            return (cw + 6.0, Float64(height))
         case Column(children) =>
             var w: Float64 = 0.0
             var h: Float64 = 0.0
@@ -361,6 +378,37 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             n.rows = rows
             n.onSelect = Some(onSelect)
             out.add(n)
+        case ScrollView(children, height, scroll) =>
+            let n = LayoutNode()
+            var cw = 0.0
+            for (c in children) {
+                let (w0, _) = measure(c, availW)
+                if (w0 > cw) { cw = w0 }
+            }
+            n.x = x
+            n.y = y
+            n.width = Int32(cw + 6.0 + 0.5)
+            n.height = Int32(Float64(height) + 0.5)
+            n.kind = 8
+            out.add(n)
+            let startIdx = out.size
+            var cy = y - scroll
+            var firstS = true
+            for (c in children) {
+                if (!firstS) { cy = cy + 16 }
+                firstS = false
+                layoutTree(c, x, cy, availW, out)
+                let (_, ch) = measure(c, availW)
+                cy = cy + Int32(ch + 0.5)
+            }
+            /* 内容高度写进 sel，供滚动条与服务端夹取使用 */
+            n.sel = Int32(Float64(cy - y + scroll) + 0.5)
+            var k = startIdx
+            while (k < out.size) {
+                out[k].clipY0 = y
+                out[k].clipY1 = y + Int32(Float64(height) + 0.5)
+                k++
+            }
         case TextArea(placeholder) =>
             let w = if (480.0 > availW) { availW } else { 480.0 }
             let n = LayoutNode()

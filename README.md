@@ -58,12 +58,14 @@ cangwu = { path = "<本仓库>" }
 | `examples/counter` | 按钮计数 + 输入框 + 复选框 + 滑块 + 模态视图 |
 | `examples/list_demo` | `setView` 自定义视图 + 虚拟化列表（1000 项只画可见 12 行）|
 | `examples/editor_demo` | 多行编辑区 `TextArea`（折行 + 可见行滚动 + 光标闪烁 + 撤销/剪贴板）|
+| `examples/scroll_demo` | 通用滚动容器 `ScrollView`（按视口裁剪 + 滚动条 + 滚轮/偏移 API）|
 | `examples/hello_counter` | 最小可运行入口（库化验证） |
 
 ```bash
 cd examples/counter && cjpm build && ./target/release/bin/main
 cd examples/list_demo && cjpm build && ./target/release/bin/main
 cd examples/editor_demo && cjpm build && ./target/release/bin/main
+cd examples/scroll_demo && cjpm build && ./target/release/bin/main
 ```
 
 ## 输入法与文本输入
@@ -137,6 +139,26 @@ app.setTextAreaRows(12)     // 可见行数（默认 10）
 - 键盘：`Enter` 换行（不触发提交）、`↑↓` 保持列号移动、`PgUp·PgDn` 翻页、`Home·End` 行首尾、
   `Ctrl+A` 全选、`Shift+方向键` 扩展选区、`Ctrl+C/V/X` 剪贴板、`Ctrl+Z/Y` 撤销重做；光标 530ms 闪烁。
 - 边界：一个窗口只支持一个多行区（与输入框同属 MVP 范围），双击不选词，不显示行号。
+
+### 滚动容器（ScrollView）
+
+```cangjie
+app.setView(Some({ =>
+    scrollView(children, 420.0, app.scrollOffset())   // 子元素、视口高（DIP）、首行偏移
+}))
+
+app.scrollContentHeight()   // 内容总高（DIP）
+app.scrollViewportHeight()  // 视口高
+app.scrollMax()             // 最大偏移 = max(0, 内容高 - 视口高)
+app.setScrollOffset(120)    // 自动夹到 [0, scrollMax()]
+```
+
+- 子元素按 Column 规则纵向排列（间距 16 DIP），**超出视口的部分不绘制、也不可点**——裁剪矩形由内核
+  写在 `LayoutNode.clipY0/clipY1` 上，渲染与 `hitTest` 共用同一份判定。
+- 滚轮在视口内一次滚 40 DIP（`|delta| ≥ 3` 时 80），右侧 4 DIP 滚动条按内容比例显示。
+- 状态由调用方持有（`app.scrollOffset()` 作为 `scroll` 参数传入），框架不隐藏滚动位置，便于做联动与持久化。
+- 边界：一个窗口一个滚动容器；不支持嵌套滚动、惯性滚动与横向滚动。
+
 
 ## 可选组件（Windows）
 

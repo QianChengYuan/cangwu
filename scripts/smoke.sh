@@ -41,6 +41,7 @@ if [ "$BUILD" -eq 1 ]; then
   bash "$ROOT/scripts/build.sh" >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
   ( cd "$ROOT/examples/list_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
   ( cd "$ROOT/examples/editor_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
+  ( cd "$ROOT/examples/scroll_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
 fi
 
 if [ -z "${DISPLAY:-}" ]; then
@@ -124,6 +125,25 @@ if ! grep -q "\[textarea-test\] ok=true" "$EDITOR_LOG"; then
   exit 1
 fi
 echo "[smoke] 多行编辑区通过（折行 / 插入 / 撤销）"
+
+# ---- 通用滚动容器：内容高 / 视口高 / 偏移夹取（scroll_demo 示例）----
+SCROLL_BIN="examples/scroll_demo/target/release/bin/main"
+if [ ! -x "$SCROLL_BIN" ]; then
+  echo "[smoke] 缺少 $SCROLL_BIN，先构建 scroll_demo 示例" >&2
+  exit 1
+fi
+SCROLL_LOG="$OUT/scroll.log"
+if ! timeout 30 "$SCROLL_BIN" --scroll-test >"$SCROLL_LOG" 2>&1; then
+  echo "[smoke] 滚动容器自检失败：" >&2
+  tail -20 "$SCROLL_LOG" >&2
+  exit 1
+fi
+if ! grep -q "\[scroll-test\] ok=true" "$SCROLL_LOG"; then
+  echo "[smoke] 滚动容器断言失败：" >&2
+  tail -20 "$SCROLL_LOG" >&2
+  exit 1
+fi
+echo "[smoke] 通用滚动容器通过（内容高 / 视口高 / 偏移夹取）"
 
 # ---- 应用级（两条退出路径）----
 app_round() {
