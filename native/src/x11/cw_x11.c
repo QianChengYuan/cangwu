@@ -1577,6 +1577,7 @@ CW_API cw_status CW_CALL cw_last_error(char* buf, size_t cap)
     return CW_OK;
 }
 
+#ifndef CW_HAVE_ATSPI
 /* ---------------- 无障碍桩（共享库缺失时静默降级） ---------------- */
 
 CW_API void CW_CALL cw_uia_publish_begin(void) {}
@@ -1596,3 +1597,4 @@ CW_API void CW_CALL cw_uia_publish_node2(int32_t kind, int32_t x, int32_t y,
     (void)kind; (void)x; (void)y; (void)width; (void)height;
     (void)name; (void)value; (void)state;
 }
+#endif /* CW_HAVE_ATSPI */

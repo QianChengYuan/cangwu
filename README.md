@@ -182,6 +182,25 @@ app.selectValue()                                          // "名称降序"
 
 ### 平台能力（Linux/X11）
 
+### 无障碍：Linux 的 AT-SPI 桥
+
+窗口树会通过 D-Bus 暴露成 AT-SPI 形态的对象，读屏器/无障碍工具可直接查询：
+
+```bash
+# 应用连到 AT-SPI 总线时名字形如 org.cangwu.a11y.p<pid>
+gdbus call --session --dest org.cangwu.a11y \
+  --object-path /org/a11y/atspi/accessible/root \
+  --method org.a11y.atspi.Accessible.GetChildCount
+```
+
+- 对象路径：`/org/a11y/atspi/accessible/root`（根，子节点为窗口内所有控件）与 `/0`…`/N`。
+- 接口：`org.a11y.atspi.Accessible`（子节点数、第 N 个子节点、名称、描述、角色名、角色、接口表、状态、父节点）、
+  `org.a11y.atspi.Socket.Embed`（注册中心接管）、`org.a11y.atspi.Application.GetLocale`、`Introspectable`。
+- 总线选择顺序：`AT_SPI_BUS_ADDRESS` → 向 `org.a11y.Bus` 询问 → 会话总线；调试时可用
+  `CW_ATSPI_BUS=session` 强制会话总线（此时名字固定为 `org.cangwu.a11y`，便于 `gdbus` 调用）。
+- 环境依赖：`libdbus-1-dev`（Ubuntu）。没有 D-Bus 时会静默降级为纯内存快照，`--a11y-test` 仍可断言。
+- 边界：只发布树结构，不发送 AT-SPI 焦点/值变更事件；角色名为近似映射；`accerciser` 需要真实的 at-spi 总线。
+
 - **触摸输入**：通过 XInput2 接收 `XI_TouchBegin/Update/End` 并合成为指针事件，触摸屏点按与拖动能直接驱动现有控件（指针本身仍走 core 事件，避免同一动作重复投递）。
 - **多屏 DPI**：未设置 `Xft.dpi` 时按 RandR 各显示器的物理尺寸估算缩放（取最清晰的一块），显示器热插拔/改分辨率会重算并通知界面。
 - **调试**：`CW_DEBUG_X11=1` 打印 `[cw-x11] extensions randr=.. xi2=.. scale=..` 与 RandR 缩放变化。

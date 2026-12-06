@@ -59,7 +59,7 @@ fi
 gcc -O2 -o "$OUT/xcap" native/src/test/x11_capture.c -lX11
 gcc -O2 -o "$OUT/xsend" native/src/test/x11_input.c -lX11
 gcc -O2 -Wall -I native/include -o "$OUT/frame_test" native/src/test/frame_test_x11.c \
-  -L native/cffi -lcw -lX11 -lfreetype -lXi -lXrandr -lpthread -lm
+  -L native/cffi -lcw -lX11 -lfreetype -lXi -lXrandr -ldbus-1 -lpthread -lm
 
 # ---- 第一层：C 级 ABI 自检 ----
 ABI_LOG="$OUT/frame_test.log"
@@ -178,6 +178,43 @@ if ! grep -q "\[a11y-test\] ok=true" "$A11Y_LOG"; then
   exit 1
 fi
 echo "[smoke] 无障碍快照通过（8 类控件的名称/值/状态）"
+
+# ---- AT-SPI 桥：在私有会话总线上查询窗口树的子节点数（需要 dbus-run-session 与 gdbus）----
+if command -v dbus-run-session >/dev/null 2>&1 && command -v gdbus >/dev/null 2>&1; then
+  ATSPI_LOG="$OUT/atspi.log"
+  timeout 40 dbus-run-session -- bash -c '
+    export DISPLAY="${DISPLAY:-:0}"
+    export CW_ATSPI_BUS=session
+    "'"$BIN"'" >/dev/null 2>&1 &
+    APP=$!
+    sleep 3
+    for i in 1 2 3 4 5; do
+      out=$(gdbus call --session --dest org.cangwu.a11y \
+        --object-path /org/a11y/atspi/accessible/root \
+        --method org.a11y.atspi.Accessible.GetChildCount 2>/dev/null)
+      if [ -n "$out" ] && [ "$out" != "(uint32 0,)" ]; then
+        echo "[atspi] child_count=$out"
+        kill $APP 2>/dev/null
+        exit 0
+      fi
+      sleep 1
+    done
+    kill $APP 2>/dev/null
+    exit 1
+  ' >"$ATSPI_LOG" 2>&1 || {
+    echo "[smoke] AT-SPI 桥查询失败：" >&2
+    tail -10 "$ATSPI_LOG" >&2
+    exit 1
+  }
+  if ! grep -q "^\[atspi\] child_count=(uint32 [1-9]" "$ATSPI_LOG"; then
+    echo "[smoke] AT-SPI 桥未暴露子节点：" >&2
+    tail -10 "$ATSPI_LOG" >&2
+    exit 1
+  fi
+  echo "[smoke] AT-SPI 桥通过（D-Bus GetChildCount $(grep -o 'uint32 [0-9]*' "$ATSPI_LOG" | head -1)）"
+else
+  echo "[smoke] 跳过 AT-SPI 桥检查（缺少 dbus-run-session/gdbus）"
+fi
 
 # ---- 应用级（两条退出路径）----
 app_round() {

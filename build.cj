@@ -35,12 +35,14 @@ let WINDOWS_STAMP = "native/cffi/.built-windows"
 let LINUX_SOURCES: Array<String> = [
     "native/src/x11/cw_x11.c",
     "native/src/render/cw_render_cpu_x11.c",
-    "native/src/text/cw_text_ft.c"
+    "native/src/text/cw_text_ft.c",
+    "native/src/a11y/cw_atspi.c"
 ]
 let LINUX_OBJECTS: Array<String> = [
     "native/cffi/cw_x11.o",
     "native/cffi/cw_render_cpu_x11.o",
-    "native/cffi/cw_text_ft.o"
+    "native/cffi/cw_text_ft.o",
+    "native/cffi/cw_atspi.o"
 ]
 
 main(args: Array<String>): Int64 {
@@ -364,7 +366,7 @@ func buildNativeLinux(): Int64 {
     }
     let compiler = cc.getOrThrow()
     println("[cangwu] 使用 C 编译器：${compiler}（Linux/X11 平台层）")
-    let pkgFlags = pkgConfigFlags(["x11", "freetype2", "xi", "xrandr"])
+    let pkgFlags = pkgConfigFlags(["x11", "freetype2", "xi", "xrandr", "dbus-1"])
     var index: Int64 = 0
     for (source in LINUX_SOURCES) {
         let flags = ArrayList<String>()
@@ -379,6 +381,9 @@ func buildNativeLinux(): Int64 {
         flags.add("native/src/x11")
         flags.add("-I")
         flags.add("native/src/text")
+        flags.add("-I")
+        flags.add("native/src/a11y")
+        flags.add("-DCW_HAVE_ATSPI")
         for (f in pkgFlags) {
             flags.add(f)
         }
