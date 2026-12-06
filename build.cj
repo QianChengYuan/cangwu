@@ -364,7 +364,7 @@ func buildNativeLinux(): Int64 {
     }
     let compiler = cc.getOrThrow()
     println("[cangwu] 使用 C 编译器：${compiler}（Linux/X11 平台层）")
-    let pkgFlags = pkgConfigFlags(["x11", "freetype2"])
+    let pkgFlags = pkgConfigFlags(["x11", "freetype2", "xi", "xrandr"])
     var index: Int64 = 0
     for (source in LINUX_SOURCES) {
         let flags = ArrayList<String>()

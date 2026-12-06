@@ -13,4 +13,4 @@
   link-option = "-lgdi32 -limm32"
 
 [target.x86_64-unknown-linux-gnu]
-  link-option = "-lX11 -lfreetype -lpthread -lm"
+  link-option = "-lX11 -lfreetype -lXi -lXrandr -lpthread -lm"

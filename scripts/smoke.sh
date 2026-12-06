@@ -59,7 +59,7 @@ fi
 gcc -O2 -o "$OUT/xcap" native/src/test/x11_capture.c -lX11
 gcc -O2 -o "$OUT/xsend" native/src/test/x11_input.c -lX11
 gcc -O2 -Wall -I native/include -o "$OUT/frame_test" native/src/test/frame_test_x11.c \
-  -L native/cffi -lcw -lX11 -lfreetype -lpthread -lm
+  -L native/cffi -lcw -lX11 -lfreetype -lXi -lXrandr -lpthread -lm
 
 # ---- 第一层：C 级 ABI 自检 ----
 ABI_LOG="$OUT/frame_test.log"

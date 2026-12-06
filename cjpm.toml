@@ -17,7 +17,7 @@
 # Linux：C 平台层静态库由 build.cj 的 pre-build 钩子生成到 native/cffi/libcw.a，
 # [ffi.c] 已负责 -L/-lcw，这里只补系统库。
 [target.x86_64-unknown-linux-gnu]
-  link-option = "-lX11 -lfreetype -lpthread -lm"
+  link-option = "-lX11 -lfreetype -lXi -lXrandr -lpthread -lm"
 
 [ffi.c]
   cw = { path = "native/cffi" }

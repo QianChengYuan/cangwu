@@ -34,6 +34,8 @@
 #include <X11/Xresource.h>
 #include <X11/XKBlib.h>
 #include <X11/keysym.h>
+#include <X11/extensions/XInput2.h>
+#include <X11/extensions/Xrandr.h>
 #include <X11/cursorfont.h>
 
 #include "cw/abi.h"
@@ -114,6 +116,8 @@ typedef struct cw_app {
     int32_t  win_h;
     double   scale;
     int32_t  dpi;
+    int32_t  rr_event_base;   /* RandR 事件基址（0 表示不可用） */
+    int      xi_opcode;       /* XInput2 扩展号（0 表示不可用） */
     int      presented;
     int      present_pending;
 
@@ -341,8 +345,68 @@ static double query_scale(Display* dpy)
             XrmDestroyDatabase(db);
         }
     }
+    if (rms == NULL || scale <= 0.0) {
+        /* 没有 Xft.dpi 时按 RandR 的显示器物理尺寸估算：取所有显示器里的最大缩放，
+         * 多屏混用以最清晰的那块为准，避免高分屏上文字过小。 */
+        int nm = 0;
+        XRRMonitorInfo* mi = XRRGetMonitors(dpy, DefaultRootWindow(dpy), True, &nm);
+        if (mi && nm > 0) {
+            double best = 1.0;
+            for (int i = 0; i < nm; i++) {
+                if (mi[i].width <= 0 || mi[i].height <= 0) continue;
+                double mmw = (double)mi[i].mwidth;
+                double mmh = (double)mi[i].mheight;
+                if (mmw <= 0.0 || mmh <= 0.0) continue;
+                double dpi_x = (double)mi[i].width / (mmw / 25.4);
+                double dpi_y = (double)mi[i].height / (mmh / 25.4);
+                double dpi = dpi_x < dpi_y ? dpi_x : dpi_y;
+                double sc = dpi / 96.0;
+                if (sc > 0.5 && sc < 6.0 && sc > best) best = sc;
+            }
+            if (best > 1.0) scale = best;
+        }
+        if (mi) XRRFreeMonitors(mi);
+    }
     if (scale <= 0.0) scale = 1.0;
     return scale;
+}
+
+/* 注册 XInput2（触摸序列）与 RandR（多屏 DPI 变化）。
+ * 指针仍走 core 事件：同时选 XI2 指针会让同一动作投递两次，这里只接触摸。 */
+static void setup_extensions(cw_app* a)
+{
+    a->rr_event_base = 0;
+    a->xi_opcode = 0;
+    int ev = 0;
+    int err = 0;
+    if (XRRQueryExtension(a->dpy, &ev, &err)) {
+        a->rr_event_base = ev;
+        XRRSelectInput(a->dpy, DefaultRootWindow(a->dpy), RRScreenChangeNotifyMask);
+    }
+    int major = 2;
+    int minor = 2;
+    if (XIQueryVersion(a->dpy, &major, &minor) != BadRequest) {
+        int op = 0;
+        int ev2 = 0;
+        int er2 = 0;
+        if (XQueryExtension(a->dpy, "XInputExtension", &op, &ev2, &er2)) {
+            a->xi_opcode = op;
+        }
+        unsigned char bits[XIMaskLen(XI_LASTEVENT)];
+        memset(bits, 0, sizeof(bits));
+        XISetMask(bits, XI_TouchBegin);
+        XISetMask(bits, XI_TouchUpdate);
+        XISetMask(bits, XI_TouchEnd);
+        XIEventMask m;
+        m.deviceid = XIAllMasterDevices;
+        m.mask_len = (int)sizeof(bits);
+        m.mask = bits;
+        XISelectEvents(a->dpy, a->win, &m, 1);
+    }
+    if (getenv("CW_DEBUG_X11")) {
+        fprintf(stderr, "[cw-x11] extensions randr=%d xi2=%d scale=%.2f\n",
+                (int)a->rr_event_base, a->xi_opcode, a->scale);
+    }
 }
 
 /* 首帧占位：在仓颉布局接管前先把窗口画成可见内容，便于确认平台层链路打通。 */
@@ -782,8 +846,69 @@ static void handle_button(cw_app* a, XButtonEvent* be, int press)
          mods_from_state(be->state) | (uint32_t)bit);
 }
 
+/* XI2 触摸 → 合成指针事件：按下/移动/抬起，坐标系与鼠标一致（物理像素） */
+static void handle_xi_touch(cw_app* a, XGenericEventCookie* gc)
+{
+    if (gc->extension != a->xi_opcode || !XGetEventData(a->dpy, gc)) return;
+    XIDeviceEvent* dev = (XIDeviceEvent*)gc->data;
+    if (!dev) {
+        XFreeEventData(a->dpy, gc);
+        return;
+    }
+    int32_t x = (int32_t)dev->event_x;
+    int32_t y = (int32_t)dev->event_y;
+    switch (gc->evtype) {
+    case XI_TouchBegin:
+        emit(a, CW_EV_POINTER_BUTTON, x, y, CW_BTN_LEFT, 0,
+             (float)((double)x / a->scale), (float)((double)y / a->scale), CW_BTN_LEFT);
+        break;
+    case XI_TouchUpdate:
+        emit(a, CW_EV_POINTER_MOVE, x, y, CW_BTN_LEFT, 0,
+             (float)((double)x / a->scale), (float)((double)y / a->scale), CW_BTN_LEFT);
+        break;
+    case XI_TouchEnd:
+        emit(a, CW_EV_POINTER_BUTTON_UP, x, y, CW_BTN_LEFT, 0,
+             (float)((double)x / a->scale), (float)((double)y / a->scale), CW_BTN_LEFT);
+        break;
+    default:
+        break;
+    }
+    XFreeEventData(a->dpy, gc);
+}
+
+/* RandR 屏幕变化：重新读取缩放（多屏切换/改分辨率时 DPI 可能变），变化则上报 */
+static void handle_rr_change(cw_app* a, XEvent* e)
+{
+    XRRUpdateConfiguration(e);
+    double ns = query_scale(a->dpy);
+    if (ns > 0.0 && (ns > a->scale * 1.01 || ns < a->scale * 0.99)) {
+        a->scale = ns;
+        a->dpi = (int32_t)(96.0 * ns + 0.5);
+        int32_t w = a->win_w;
+        int32_t h = a->win_h;
+        emit(a, CW_EV_DPI, a->dpi, (int32_t)(ns * 100.0f), 0, 0,
+             (float)ns, (float)ns, 0);
+        if (w > 0 && h > 0) {
+            /* 与 handle_configure 一致：a/b 物理、c/d 物理、fx/fy 为 DIP */
+            emit(a, CW_EV_WINDOW_RESIZE, w, h, w, h,
+                 (float)((double)w / a->scale), (float)((double)h / a->scale), 0);
+        }
+        if (getenv("CW_DEBUG_X11")) {
+            fprintf(stderr, "[cw-x11] randr scale -> %.2f\n", ns);
+        }
+    }
+}
+
 static void handle_event(cw_app* a, XEvent* e)
 {
+    if (e->type == GenericEvent) {
+        handle_xi_touch(a, &e->xcookie);
+        return;
+    }
+    if (a->rr_event_base != 0 && e->type == a->rr_event_base + RRScreenChangeNotify) {
+        handle_rr_change(a, e);
+        return;
+    }
     switch (e->type) {
     case ConfigureNotify:
         handle_configure(a, &e->xconfigure);
@@ -1053,6 +1178,7 @@ static int open_window(cw_app* a)
         }
     }
 
+    setup_extensions(a);
     XMapWindow(a->dpy, a->win);
     XFlush(a->dpy);
     return 1;
