@@ -98,7 +98,7 @@ main(args: Array<String>): Int64 {
             /* 首帧渲染后才会发布无障碍快照，轮询等待避免抢跑 */
             var snap = ""
             var tries: Int32 = 0
-            while (snap.isEmpty() && tries < 40) {
+            while (snap.isEmpty() && tries < 120) {
                 sleep(Duration.millisecond * 100)
                 snap = app.accessibilitySnapshot()
                 tries = tries + 1
@@ -114,6 +114,12 @@ main(args: Array<String>): Int64 {
             pass = pass && snap.contains("kind=8 name=滚动区域 value=偏移 0 / 上限")
             pass = pass && snap.contains("kind=1 name=按钮 A")
             println("[a11y-test] lines=${snap.split('\n').size - 1}")
+            if (!ok) {
+                println("[a11y-test] snapshot dump:")
+                for (ln in snap.split('\n')) {
+                    if (ln.size > 0) { println("  " + ln) }
+                }
+            }
             println("[a11y-test] ok=${pass}")
             ok.store(pass)
             app.close()

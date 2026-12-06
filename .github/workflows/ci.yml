@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libfreetype-dev libdbus-1-dev pkg-config xvfb fonts-wqy-microhei
+            libx11-dev libfreetype-dev libxi-dev libxrandr-dev libdbus-1-dev pkg-config xvfb fonts-wqy-microhei
 
       - name: 编译原生层
         run: |
@@ -101,7 +101,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libfreetype-dev libdbus-1-dev pkg-config xvfb fonts-wqy-microhei
+            libx11-dev libfreetype-dev libxi-dev libxrandr-dev libdbus-1-dev pkg-config xvfb fonts-wqy-microhei
 
       - uses: ./.github/actions/setup-cangjie
         with:
