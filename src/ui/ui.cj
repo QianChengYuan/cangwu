@@ -1663,8 +1663,13 @@ public class App {
         this.requestRedraw()
     }
 
-    private func taSetCaretAt(nodeX: Int32, nodeY: Int32, x: Float32, y: Float32): Unit {
+    /* 把 DIP 坐标映射成光标下标：折行与行高必须与渲染完全一致，
+     * 水平方向按**逐字前缀宽度**比较（中英混排时平均字宽会偏，导致光标错位）。 */
+    private func taCaretAt(nodeX: Int32, nodeY: Int32, x: Float32, y: Float32): Int32 {
         let lines = this.taLines(this.taWrapWidth())
+        if (lines.size == 0) {
+            return 0
+        }
         let lineH = textHeight(16.0)
         let rel = Float64(y - Float32(nodeY) - 8.0)
         var li: Int32 = if (rel <= 0.0) { 0 } else { Int32(rel / lineH) }
@@ -1674,13 +1679,12 @@ public class App {
         if (li < 0) { li = 0 }
         let ln = lines[Int64(li)]
         let local = Float64(x - Float32(nodeX) - 8.0)
+        let cnt: Int32 = Int32(ln.text.size)
         var best: Int32 = ln.start
         var bestD: Float64 = 1.0e18
-        let cnt = Int32(ln.text.size)
-        let cwChar = if (cnt > 0) { ln.width / Float64(cnt) } else { 0.0 }
         var i: Int32 = 0
-        while (i < cnt) {
-            let w = cwChar * Float64(i)
+        while (i <= cnt) {
+            let w = textWidth(this.taSubstring(ln.start, ln.start + i), 16.0)
             let d = if (w < local) { local - w } else { w - local }
             if (d < bestD) {
                 bestD = d
@@ -1688,10 +1692,29 @@ public class App {
             }
             i++
         }
+        return best
+    }
+
+    private func taSetCaretAt(nodeX: Int32, nodeY: Int32, x: Float32, y: Float32): Unit {
+        let best = this.taCaretAt(nodeX, nodeY, x, y)
         this.taCaret = best
         this.taAnchor = best
         this.taEnsureVisible()
         this.requestRedraw()
+    }
+
+    /* 供测试/自动化：DIP 坐标 → 多行区光标下标（找不到多行区返回 -1） */
+    public func textAreaCaretForPoint(dipX: Float32, dipY: Float32): Int32 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        for (n in nodes) {
+            if (n.kind == 7) {
+                return this.taCaretAt(n.x, n.y, dipX, dipY)
+            }
+        }
+        return -1
     }
 
     /* ---- 通用滚动容器 ---- */
@@ -2118,6 +2141,13 @@ public class App {
             let px: Int32 = Int32(16.0 * Float64(s) + 0.5)
             let fx = Int32(Float64(n.x) * Float64(s) + 0.5)
             let fy = Int32(Float64(n.y) * Float64(s) + 0.5)
+            /* 滚动容器的子节点：交给后端按视口做帧内裁剪（半行会被裁掉，而不是画到容器外） */
+            let clippedNode = n.clipY0 >= 0
+            if (clippedNode) {
+                let cy0 = Int32(Float64(n.clipY0) * Float64(s) + 0.5)
+                let cy1 = Int32(Float64(n.clipY1) * Float64(s) + 0.5)
+                fb.clip(0, cy0, w, cy1 - cy0)
+            }
             match (n.kind) {
                 case 0 =>
                     fb.text(fx, fy, px, n.label, UInt32(0xFFE8EEF7))
@@ -2446,6 +2476,9 @@ public class App {
                         bi++
                     }
                 }
+            }
+            if (clippedNode) {
+                fb.clearClip()
             }
         }
         this.drawSelectPopup(fb, s)

@@ -133,6 +133,11 @@ CW_API int32_t CW_CALL cw_measure_text(const char* utf8, int32_t px);
 CW_API cw_status CW_CALL cw_frame_text(uint64_t app, uint32_t slot,
                                        int32_t x, int32_t y, int32_t px,
                                        const char* utf8, uint32_t color);
+/* 帧内裁剪（v1.57）：后续 cw_frame_fill_rect / cw_frame_text 被裁到该矩形（物理像素）；
+ * w<=0 或 h<=0 表示清除裁剪。每次 acquire 后自动清除。
+ * 仅 cpu 后端（Win32 的 cw_render_cpu / Linux 的 cw_render_cpu_x11）生效，skia 后端忽略。 */
+CW_API cw_status CW_CALL cw_frame_clip(uint64_t app, uint32_t slot,
+                                       int32_t x, int32_t y, int32_t w, int32_t h);
 CW_API cw_status CW_CALL cw_display_scale(uint64_t app, float* out_scale);         /* 不影响性能 */
 /* 剪贴板（仅回调内）：cap=0 时只写 *out_len 所需长度并返回 OK；cap 不足返回 CW_ERR_BUFFER 并写 *out_len */
 CW_API cw_status CW_CALL cw_clipboard_get(char* buf, size_t cap, size_t* out_len);

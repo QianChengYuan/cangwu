@@ -73,6 +73,8 @@ foreign func cw_measure_text(utf8: CPointer<UInt8>, px: Int32): Int32
 
 foreign func cw_frame_text(app: UInt64, slot: UInt32, x: Int32, y: Int32, px: Int32,
                            utf8: CPointer<UInt8>, color: UInt32): Int32
+foreign func cw_frame_clip(app: UInt64, slot: UInt32, x: Int32, y: Int32, w: Int32, h: Int32): Int32
+
 foreign func cw_frame_fill_rect(app: UInt64, slot: UInt32, x: Int32, y: Int32, w: Int32, h: Int32,
                                 color: UInt32): Int32
 foreign func cw_clipboard_get(buf: CPointer<UInt8>, cap: UIntNative, outLen: CPointer<UIntNative>): Int32
@@ -295,6 +297,15 @@ public class FrameBuffer {
     }
 
     /* 颜色是 0xAARRGGBB；填充走 C 后端原语（CPU 直写像素 / Skia 画布），内存序 BGRA8 */
+    /* v1.57：帧内裁剪。滚动容器的子节点绘制前设置，画完用 clearClip() 清除。 */
+    public func clip(x: Int32, y: Int32, w: Int32, h: Int32): Unit {
+        unsafe { cw_frame_clip(this.app, this.slot, x, y, w, h) }
+    }
+
+    public func clearClip(): Unit {
+        this.clip(-1, -1, 0, 0)
+    }
+
     public func fillRect(x: Int32, y: Int32, w: Int32, h: Int32, color: UInt32): Unit {
         if (this.done) {
             return

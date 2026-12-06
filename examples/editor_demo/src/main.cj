@@ -88,7 +88,18 @@ func runTextAreaTest(): Int64 {
             good = false
             println("[textarea-test] insert='${ins6}' undo='${undo6}' expect abcd/ab")
         }
-        println("[textarea-test] lines empty=${lc1} two=${lc2} wrapped=${lc3} total=${total} insert=${ins6} undo=${undo6}")
+        /* 7. 鼠标点击位置 → 光标下标（中英混排必须按逐字前缀宽度，不能按平均字宽） */
+        app.setTextAreaText("A中文B")
+        let inner = 24.0 + 8.0
+        let c1 = app.textAreaCaretForPoint(Float32(inner + textWidth("A", 16.0)), 0.0)
+        let c2 = app.textAreaCaretForPoint(Float32(inner + textWidth("A中", 16.0)), 0.0)
+        let c3 = app.textAreaCaretForPoint(Float32(inner + textWidth("A中文", 16.0)), 0.0)
+        let cEnd = app.textAreaCaretForPoint(Float32(inner + 999.0), 0.0)
+        if (c1 != 1 || c2 != 2 || c3 != 3 || cEnd != 4) {
+            good = false
+            println("[textarea-test] caret map c1=${c1} c2=${c2} c3=${c3} end=${cEnd} expect 1/2/3/4")
+        }
+        println("[textarea-test] lines empty=${lc1} two=${lc2} wrapped=${lc3} total=${total} insert=${ins6} undo=${undo6} caret=${c1}/${c2}/${c3}/${cEnd}")
         ok.store(good)
         println("[textarea-test] ok=${good}")
         app.close()

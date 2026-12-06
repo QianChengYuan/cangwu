@@ -28,6 +28,9 @@ typedef struct cpu_slot {
      * 先提交的帧会按后一帧的脏区贴图，屏幕上出现错位色带（v1.43 修复）。 */
     int has_dirty;
     int32_t dirty_x, dirty_y, dirty_w, dirty_h;
+    /* 帧内裁剪（v1.57）：滚动容器的子节点必须裁到视口内，否则会画到容器外 */
+    int clip_on;
+    int32_t clip_x, clip_y, clip_w, clip_h;
 } cpu_slot;
 
 static struct {
@@ -188,6 +191,7 @@ static int cpu_acquire(cw_frame_desc* out)
     }
     s->state = 1;
     s->has_dirty = 0;
+    s->clip_on = 0;
     out->abi_version = CW_ABI_VERSION;
     out->slot = (uint32_t)slot;
     out->width = s->w;
@@ -428,7 +432,17 @@ static cw_status cpu_text(uint32_t slot, int32_t x, int32_t y, int32_t px,
 
     SetBkMode(mem, TRANSPARENT);
     SetTextColor(mem, RGB((color >> 16) & 0xFFu, (color >> 8) & 0xFFu, color & 0xFFu));
-    TextOutW(mem, x, y, wbuf, wn - 1);
+    if (s->clip_on) {
+        /* ETO_CLIPPED + 矩形：让 GDI 自己裁掉越界部分（滚动容器边界上的半行） */
+        RECT rc;
+        rc.left = s->clip_x;
+        rc.top = s->clip_y;
+        rc.right = s->clip_x + s->clip_w;
+        rc.bottom = s->clip_y + s->clip_h;
+        ExtTextOutW(mem, x, y, ETO_CLIPPED, &rc, wbuf, (UINT)(wn - 1), NULL);
+    } else {
+        TextOutW(mem, x, y, wbuf, wn - 1);
+    }
 
     if (oldfont) SelectObject(mem, oldfont);
     if (font) DeleteObject(font);
@@ -437,6 +451,23 @@ static cw_status cpu_text(uint32_t slot, int32_t x, int32_t y, int32_t px,
     LeaveCriticalSection(&g_cpu.cs);
     return CW_OK;
 }
+void cw_render_cpu_clip(uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (!g_cpu.inited || slot > 1) return;
+    EnterCriticalSection(&g_cpu.cs);
+    cpu_slot* s = &g_cpu.slots[slot];
+    if (w <= 0 || h <= 0) {
+        s->clip_on = 0;
+    } else {
+        s->clip_on = 1;
+        s->clip_x = x;
+        s->clip_y = y;
+        s->clip_w = w;
+        s->clip_h = h;
+    }
+    LeaveCriticalSection(&g_cpu.cs);
+}
+
 static cw_status cpu_fill_rect(uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color)
 {
     if (!g_cpu.inited || slot > 1) return CW_ERR_INVALID;
@@ -450,6 +481,12 @@ static cw_status cpu_fill_rect(uint32_t slot, int32_t x, int32_t y, int32_t w, i
     int32_t y0 = y < 0 ? 0 : y;
     int32_t x1 = x + w; if (x1 > s->w) x1 = s->w;
     int32_t y1 = y + h; if (y1 > s->h) y1 = s->h;
+    if (s->clip_on) {
+        if (x0 < s->clip_x) x0 = s->clip_x;
+        if (y0 < s->clip_y) y0 = s->clip_y;
+        if (x1 > s->clip_x + s->clip_w) x1 = s->clip_x + s->clip_w;
+        if (y1 > s->clip_y + s->clip_h) y1 = s->clip_y + s->clip_h;
+    }
     if (x0 >= x1 || y0 >= y1) { LeaveCriticalSection(&g_cpu.cs); return CW_OK; }
     for (int32_t yy = y0; yy < y1; yy++) {
         uint32_t* row = (uint32_t*)s->pixels + (size_t)yy * (s->stride / 4);

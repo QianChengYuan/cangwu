@@ -1467,6 +1467,16 @@ CW_API cw_status CW_CALL cw_frame_fill_rect(uint64_t app, uint32_t slot, int32_t
     return a->backend->fill_rect(slot, x, y, w, h, color);
 }
 
+CW_API cw_status CW_CALL cw_frame_clip(uint64_t app, uint32_t slot,
+                                       int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    cw_app* a = app_from(app);
+    if (!a || !a->backend) return closed_status();
+    if (getenv("CW_DEBUG_CLIP")) fprintf(stderr, "[cw-x11] clip slot=%u %d,%d %dx%d\n", slot, x, y, w, h);
+    cw_render_cpu_clip(slot, x, y, w, h);
+    return CW_OK;
+}
+
 CW_API cw_status CW_CALL cw_frame_text(uint64_t app, uint32_t slot,
                                        int32_t x, int32_t y, int32_t px,
                                        const char* utf8, uint32_t color)

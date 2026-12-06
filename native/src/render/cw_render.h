@@ -49,8 +49,5 @@ int cw_render_dropped_frames(void);
 
 #endif /* CW_RENDER_H */
 
-
-
-
-
-
+/* v1.57：cpu 后端的帧内裁剪入口（skia 后端忽略裁剪）。 */
+void cw_render_cpu_clip(uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h);

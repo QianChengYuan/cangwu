@@ -82,6 +82,21 @@ int main(void)
         fprintf(stderr, "measure Hello=%d 问候=%d\n", w, wcj);
         check("measure ascii plausible", w >= 20 && w <= 60);
         check("measure cjk plausible", wcj >= 24 && wcj <= 48);
+        /* 帧内裁剪（v1.57）：clip 之外不得写入像素 */
+        cw_frame_clip(app, f.slot, -1, -1, 0, 0);
+        cw_frame_fill_rect(app, f.slot, 0, 0, 20, 20, 0xFF000000u);
+        cw_frame_clip(app, f.slot, 0, 0, 4, 4);
+        cw_frame_fill_rect(app, f.slot, 0, 0, 20, 20, 0xFFFFFFFFu);
+        {
+            const uint32_t* px = (const uint32_t*)f.pixels;
+            size_t stride4 = (size_t)f.stride / 4u;
+            uint32_t inside = px[2 * stride4 + 2];
+            uint32_t outside = px[6 * stride4 + 6];
+            check("clip inside painted", (inside & 0x00FFFFFFu) == 0x00FFFFFFu);
+            check("clip outside untouched", (outside & 0x00FFFFFFu) == 0x000000u);
+        }
+        cw_frame_clip(app, f.slot, -1, -1, 0, 0);
+
         check("submit OK", cw_frame_submit(app, f.slot) == CW_OK);
         /* 已提交（state=ready）的槽不能再 release */
         check("release submitted slot -> INVALID", cw_frame_release(app, f.slot) == CW_ERR_INVALID);

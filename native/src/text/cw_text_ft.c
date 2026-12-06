@@ -272,10 +272,10 @@ static inline void blend_pixel(uint8_t* dst, uint32_t rgb, uint32_t a)
     dst[3] = 255u;
 }
 
-int32_t cw_text_draw(uint8_t* pixels, int32_t stride, int32_t w, int32_t h,
-                     int32_t px, int32_t x, int32_t y_top,
-                     const char* utf8, uint32_t rgb)
-{
+int32_t cw_text_draw_clip(uint8_t* pixels, int32_t stride, int32_t w, int32_t h,
+                          int32_t px, int32_t x, int32_t y_top,
+                          const char* utf8, uint32_t rgb,
+                          int32_t cx0, int32_t cy0, int32_t cx1, int32_t cy1){
     if (!pixels || !utf8 || px <= 0 || w <= 0 || h <= 0) return 0;
     if (cw_text_init() != 0) return 0;
 
@@ -312,6 +312,9 @@ int32_t cw_text_draw(uint8_t* pixels, int32_t stride, int32_t w, int32_t h,
                 for (uint32_t col = 0; col < g->bitmap.width; ++col) {
                     int32_t dx = gx + (int32_t)col;
                     if (dx < 0 || dx >= w) continue;
+                    if (cx0 >= 0 && (dx < cx0 || dx >= cx1 || dy < cy0 || dy >= cy1)) {
+                        continue;   /* 帧内裁剪：滚动容器边界上的半行 */
+                    }
                     blend_pixel(dst + (size_t)dx * 4u, rgb, src[col]);
                 }
             }
@@ -320,4 +323,11 @@ int32_t cw_text_draw(uint8_t* pixels, int32_t stride, int32_t w, int32_t h,
     }
     pthread_mutex_unlock(&g_mu);
     return pen;
+}
+
+int32_t cw_text_draw(uint8_t* pixels, int32_t stride, int32_t w, int32_t h,
+                     int32_t px, int32_t x, int32_t y_top,
+                     const char* utf8, uint32_t rgb)
+{
+    return cw_text_draw_clip(pixels, stride, w, h, px, x, y_top, utf8, rgb, -1, -1, -1, -1);
 }

@@ -121,6 +121,8 @@ app.setView(Some({ =>
 - `listView` 的可见行高度由 `Element` 树固定，滚动只改首行下标，不重建整棵元素树。
 - `app.setView(None)` 恢复内置演示页。
 
+子节点超出视口的部分由**后端帧内裁剪**处理（`cw_frame_clip`）：Win32 走 `ExtTextOutW(ETO_CLIPPED)`，Linux 走 FreeType 光栅阶段的裁剪框，因此边界上的半行会被整齐裁断，不会画到容器外。
+
 ### 多行编辑区（TextArea）
 
 ```cangjie

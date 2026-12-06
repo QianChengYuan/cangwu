@@ -30,6 +30,13 @@ int32_t cw_text_draw(uint8_t* pixels, int32_t stride, int32_t w, int32_t h,
                      int32_t px, int32_t x, int32_t y_top,
                      const char* utf8, uint32_t rgb);
 
+/* v1.57：带裁剪框的绘制（帧内物理像素，cx0/cy0 含、cx1/cy1 不含）。
+ * 传 cx0 < 0 表示不裁剪，等价于 cw_text_draw。滚动容器的边界行靠它裁掉越界部分。 */
+int32_t cw_text_draw_clip(uint8_t* pixels, int32_t stride, int32_t w, int32_t h,
+                          int32_t px, int32_t x, int32_t y_top,
+                          const char* utf8, uint32_t rgb,
+                          int32_t cx0, int32_t cy0, int32_t cx1, int32_t cy1);
+
 /* 当前主字体的上沿/行高（物理像素），供占位画面垂直居中。 */
 int32_t cw_text_ascent(int32_t px);
 int32_t cw_text_line_height(int32_t px);

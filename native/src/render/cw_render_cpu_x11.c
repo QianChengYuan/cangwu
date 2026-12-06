@@ -35,6 +35,9 @@ typedef struct cpu_slot {
      * 后一帧的脏区贴图，屏幕上出现错位色带（v1.43 修复）。 */
     int has_dirty;
     int32_t dx, dy, dw, dh;
+    /* 帧内裁剪（v1.57）：滚动容器子节点必须裁到视口内 */
+    int clip_on;
+    int32_t cx, cy, cw, ch;
 } cpu_slot;
 
 static struct {
@@ -160,6 +163,7 @@ static cw_status cpu_acquire(cw_frame_desc* desc)
         if (s->state != 0 || !s->pixels) continue;
         if (g_cpu.w != s->w || g_cpu.h != s->h) slot_resize(s, g_cpu.w, g_cpu.h);
         s->state = 1;
+    s->clip_on = 0;
         s->has_dirty = 0;
         desc->size = (uint32_t)sizeof(*desc);
         desc->abi_version = CW_ABI_VERSION;
@@ -298,6 +302,23 @@ static void cpu_present(void* hwnd)
     XFlush(dpy);
 }
 
+void cw_render_cpu_clip(uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (slot >= CW_CPU_SLOTS) return;
+    pthread_mutex_lock(&g_cpu.mu);
+    cpu_slot* s = &g_cpu.slots[slot];
+    if (w <= 0 || h <= 0) {
+        s->clip_on = 0;
+    } else {
+        s->clip_on = 1;
+        s->cx = x;
+        s->cy = y;
+        s->cw = w;
+        s->ch = h;
+    }
+    pthread_mutex_unlock(&g_cpu.mu);
+}
+
 static cw_status cpu_fill_rect(uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h,
                                uint32_t color)
 {
@@ -307,6 +328,16 @@ static cw_status cpu_fill_rect(uint32_t slot, int32_t x, int32_t y, int32_t w, i
     if (s->state != 1 || !s->pixels) { pthread_mutex_unlock(&g_cpu.mu); return CW_ERR_INVALID; }
     int32_t px = x, py = y, pw = w, ph = h;
     clip_rect(&px, &py, &pw, &ph, s->w, s->h);
+    if (s->clip_on) {
+        int32_t x1 = px + pw;
+        int32_t y1 = py + ph;
+        if (px < s->cx) px = s->cx;
+        if (py < s->cy) py = s->cy;
+        if (x1 > s->cx + s->cw) x1 = s->cx + s->cw;
+        if (y1 > s->cy + s->ch) y1 = s->cy + s->ch;
+        pw = x1 - px;
+        ph = y1 - py;
+    }
     for (int32_t yy = py; yy < py + ph; ++yy) {
         uint32_t* row = (uint32_t*)(s->pixels + (size_t)yy * (size_t)s->stride);
         for (int32_t xx = px; xx < px + pw; ++xx) row[xx] = color;
@@ -325,10 +356,14 @@ static cw_status cpu_text(uint32_t slot, int32_t x, int32_t y, int32_t px,
     int32_t w = s->w, h = s->h;
     uint8_t* base = s->pixels;
     int32_t stride = s->stride;
+    int clip_on = s->clip_on;
+    int32_t c0 = s->cx, c1 = s->cy, c2 = s->cx + s->cw, c3 = s->cy + s->ch;
     pthread_mutex_unlock(&g_cpu.mu);
 
     /* 文本绘制不加锁，交给文本模块自己的互斥锁；帧槽在本线程独占（state==1），安全 */
-    cw_text_draw(base, stride, w, h, px, x, y, utf8, color & 0x00FFFFFFu);
+    cw_text_draw_clip(base, stride, w, h, px, x, y, utf8, color & 0x00FFFFFFu,
+                      clip_on ? c0 : -1, clip_on ? c1 : -1, clip_on ? c2 : -1,
+                      clip_on ? c3 : -1);
     return CW_OK;
 }
 

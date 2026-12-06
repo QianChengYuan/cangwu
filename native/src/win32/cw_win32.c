@@ -877,6 +877,15 @@ CW_API int32_t CW_CALL cw_measure_text(const char* utf8, int32_t px)
     return (int32_t)sz.cx;
 }
 
+CW_API cw_status CW_CALL cw_frame_clip(uint64_t app, uint32_t slot,
+                                       int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    CW_CLOSED_GUARD();
+    if (!cw_lookup(app)) return CW_ERR_CLOSED;
+    cw_render_cpu_clip(slot, x, y, w, h);
+    return CW_OK;
+}
+
 CW_API cw_status CW_CALL cw_frame_text(uint64_t app, uint32_t slot,
                                        int32_t x, int32_t y, int32_t px,
                                        const char* utf8, uint32_t color)
