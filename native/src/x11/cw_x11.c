@@ -1461,3 +1461,12 @@ CW_API void CW_CALL cw_uia_publish_node(int32_t kind, int32_t x, int32_t y,
     (void)kind; (void)x; (void)y; (void)width; (void)height; (void)name; (void)state;
 }
 CW_API void CW_CALL cw_uia_publish_end(void) {}
+
+/* 带值的节点：Linux 侧暂无 AT-SPI 桥，与 cw_uia_publish_node 一样是空实现 */
+CW_API void CW_CALL cw_uia_publish_node2(int32_t kind, int32_t x, int32_t y,
+                                         int32_t width, int32_t height,
+                                         const char* name, const char* value, int32_t state)
+{
+    (void)kind; (void)x; (void)y; (void)width; (void)height;
+    (void)name; (void)value; (void)state;
+}

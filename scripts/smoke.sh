@@ -145,6 +145,20 @@ if ! grep -q "\[scroll-test\] ok=true" "$SCROLL_LOG"; then
 fi
 echo "[smoke] 通用滚动容器通过（内容高 / 视口高 / 偏移夹取）"
 
+# ---- 无障碍快照：名称/值/状态分开暴露（counter 示例的 --a11y-test）----
+A11Y_LOG="$OUT/a11y.log"
+if ! timeout 40 "$BIN" --a11y-test >"$A11Y_LOG" 2>&1; then
+  echo "[smoke] 无障碍快照自检失败：" >&2
+  tail -20 "$A11Y_LOG" >&2
+  exit 1
+fi
+if ! grep -q "\[a11y-test\] ok=true" "$A11Y_LOG"; then
+  echo "[smoke] 无障碍快照断言失败：" >&2
+  tail -20 "$A11Y_LOG" >&2
+  exit 1
+fi
+echo "[smoke] 无障碍快照通过（8 类控件的名称/值/状态）"
+
 # ---- 应用级（两条退出路径）----
 app_round() {
   local mode="$1" shot="$2"

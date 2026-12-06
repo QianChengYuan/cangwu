@@ -397,14 +397,22 @@ public class CwA11yNode {
     public let height: Int32
     public let name: String
     public let state: Int32
+    /* 控件的当前值（输入框文本 / 滑块百分比 / 列表摘要）；名称与值分开暴露给无障碍 */
+    public let value: String
 
     public init(kind: Int32, x: Int32, y: Int32, width: Int32, height: Int32, name: String, state: Int32) {
+        this(kind, x, y, width, height, name, "", state)
+    }
+
+    public init(kind: Int32, x: Int32, y: Int32, width: Int32, height: Int32, name: String,
+                value: String, state: Int32) {
         this.kind = kind
         this.x = x
         this.y = y
         this.width = width
         this.height = height
         this.name = name
+        this.value = value
         this.state = state
     }
 }
@@ -412,14 +420,20 @@ public class CwA11yNode {
 foreign func cw_uia_publish_begin(): Unit
 foreign func cw_uia_publish_node(kind: Int32, x: Int32, y: Int32, width: Int32, height: Int32,
                                  name: CPointer<UInt8>, state: Int32): Unit
+foreign func cw_uia_publish_node2(kind: Int32, x: Int32, y: Int32, width: Int32, height: Int32,
+                                  name: CPointer<UInt8>, value: CPointer<UInt8>, state: Int32): Unit
 foreign func cw_uia_publish_end(): Unit
 
 public func publishA11y(nodes: ArrayList<CwA11yNode>): Unit {
     unsafe { cw_uia_publish_begin() }
     for (n in nodes) {
         let cs = unsafe { LibC.mallocCString(n.name) }
-        unsafe { cw_uia_publish_node(n.kind, n.x, n.y, n.width, n.height, cs.getChars(), n.state) }
-        unsafe { LibC.free(cs) }
+        let vs = unsafe { LibC.mallocCString(n.value) }
+        unsafe { cw_uia_publish_node2(n.kind, n.x, n.y, n.width, n.height, cs.getChars(), vs.getChars(), n.state) }
+        unsafe {
+            LibC.free(cs)
+            LibC.free(vs)
+        }
     }
     unsafe { cw_uia_publish_end() }
 }

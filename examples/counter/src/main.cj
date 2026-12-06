@@ -1,6 +1,7 @@
 package counter
 
 import cangwu.core.*
+import std.collection.*
 import cangwu.ui.*
 import cangwu.ffi.*
 import std.sync.*
@@ -66,6 +67,55 @@ main(args: Array<String>): Int64 {
             pass = pass && app.listItemCount() == 200
             ok.store(pass)
             println("[list-test] ok=${pass}")
+            app.close()
+        }
+        let code = app.run()
+        return if (ok.load() && code == 0) { 0 } else { 1 }
+    }
+
+    if (args.size > 0 && args[0] == "--a11y-test") {
+        let app = App(WindowSpec(title: "cangwu-a11y-test", width: 900.0, height: 760.0))
+        app.setTextAreaRows(4)
+        app.setTextAreaText("多行编辑区 A")
+        app.setListRows(4)
+        app.setListItems(["alpha", "beta", "gamma", "delta", "epsilon", "zeta"])
+        app.setView(Some({ =>
+            column([
+                text("无障碍属性对齐：名称与值分开暴露，状态走 TogglePattern"),
+                button("按钮 A", { => () }),
+                checkbox("启用示例开关", false, { b => () }),
+                slider("音量", 0.5, { r => () }),
+                textInput("输入框 A"),
+                textArea("多行编辑区 A"),
+                listView(app.listItemsView(), app.listSelection(), app.listScrollIndex(),
+                         app.listRowCount(), { i => app.setListSelection(i) }),
+                scrollView([text("滚动内容 1"), text("滚动内容 2"), text("滚动内容 3")],
+                           120.0, app.scrollOffset())
+            ])
+        }))
+        let ok = AtomicBool(false)
+        spawn {
+            /* 首帧渲染后才会发布无障碍快照，轮询等待避免抢跑 */
+            var snap = ""
+            var tries: Int32 = 0
+            while (snap.isEmpty() && tries < 40) {
+                sleep(Duration.millisecond * 100)
+                snap = app.accessibilitySnapshot()
+                tries = tries + 1
+            }
+            var pass = true
+            /* 每个控件都要有「名称 + 值分开」的行 */
+            pass = pass && snap.contains("kind=3 name=输入框 value=")
+            pass = pass && snap.contains("kind=4 name=启用示例开关")
+            pass = pass && snap.contains("state=0") || snap.contains("state=1")
+            pass = pass && snap.contains("kind=5 name=音量 value=")
+            pass = pass && snap.contains("kind=6 name=列表 value=6 项")
+            pass = pass && snap.contains("kind=7 name=多行编辑区 value=多行编辑区 A")
+            pass = pass && snap.contains("kind=8 name=滚动区域 value=偏移 0 / 上限")
+            pass = pass && snap.contains("kind=1 name=按钮 A")
+            println("[a11y-test] lines=${snap.split('\n').size - 1}")
+            println("[a11y-test] ok=${pass}")
+            ok.store(pass)
             app.close()
         }
         let code = app.run()

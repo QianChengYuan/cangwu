@@ -152,6 +152,12 @@ CW_API void CW_CALL cw_uia_publish_begin(void);
 CW_API void CW_CALL cw_uia_publish_node(int32_t kind, int32_t x, int32_t y,
                                         int32_t width, int32_t height, const char* name,
                                         int32_t state);
+/* 带值的节点发布：name 是控件名（不含值），value 是当前值（输入框文本/滑块百分比/列表摘要），
+ * 由 UIA 侧走 ValuePattern 暴露；state 仍为 0/1 用于复选框勾选态。
+ * 旧接口 cw_uia_publish_node 等价于 value=NULL，保留以兼容。 */
+CW_API void CW_CALL cw_uia_publish_node2(int32_t kind, int32_t x, int32_t y,
+                                         int32_t width, int32_t height, const char* name,
+                                         const char* value, int32_t state);
 CW_API void CW_CALL cw_uia_publish_end(void);
 
 /* C11 静态断言：布局一旦漂移立即编译失败（而非运行期踩内存） */

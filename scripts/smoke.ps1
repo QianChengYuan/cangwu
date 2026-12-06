@@ -178,7 +178,25 @@ public static class SmokeWin {
                 $tg.Toggle()
                 Start-Sleep -Milliseconds 500
                 $uiaCb2 = $uiaRoot.FindFirst([System.Windows.Automation.TreeScope]::Children, $ccond)
-                Assert "$label uia toggle name" ($uiaCb2.Current.Name -match '未选中')
+                Assert "$label uia toggle name" ($uiaCb2.Current.Name -eq '启用示例开关')
+                # 勾选态由 TogglePattern 提供，名称里不再拼接「（未选中）」
+                $tp = $uiaCb2.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+                Assert "$label uia toggle state off" ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off)
+                # 值走 ValuePattern（名称与值分开暴露）
+                $vcond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+                $uiaEdit = $uiaRoot.FindFirst([System.Windows.Automation.TreeScope]::Children, $vcond)
+                if ($null -ne $uiaEdit) {
+                    try {
+                        $vp = $uiaEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+                        Assert "$label uia value pattern" ($null -ne $vp)
+                        Assert "$label uia value readonly" ($vp.Current.IsReadOnly -eq $true)
+                        Assert "$label uia value name" ($uiaEdit.Current.Name -eq '输入框')
+                    } catch {
+                        "  skip $label uia value 断言（cw_uia.dll 是旧版本或未暴露 ValuePattern：$($_.Exception.Message)）"
+                    }
+                } else {
+                    "  skip $label uia value 断言（未找到 Edit 控件）"
+                }
             }
             [SmokeWin]::PostMessageW($script:hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         }
@@ -263,6 +281,9 @@ Assert "clipboard roundtrip (App API)" ($ctCode -eq 0 -and $ctOut -match '\[clip
   $scOut = & $scBin --scroll-test 2>&1 | Out-String
   $scCode = $LASTEXITCODE
   Assert "scroll view clamp (App API)" ($scCode -eq 0 -and $scOut -match '\[scroll-test\] ok=true')
+  $a11yOut = & $exePath --a11y-test 2>&1 | Out-String
+  $a11yCode = $LASTEXITCODE
+  Assert "a11y snapshot name/value (App API)" ($a11yCode -eq 0 -and $a11yOut -match '\[a11y-test\] ok=true')
 
 foreach ($b in $list) { Run-One $b.l $b.b }
     Remove-Item Env:CW_BACKEND -ErrorAction SilentlyContinue
@@ -276,6 +297,9 @@ foreach ($b in $list) { Run-One $b.l $b.b }
 finally {
     Pop-Location
 }
+
+
+
 
 
 

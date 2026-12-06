@@ -159,6 +159,26 @@ app.setScrollOffset(120)    // 自动夹到 [0, scrollMax()]
 - 状态由调用方持有（`app.scrollOffset()` 作为 `scroll` 参数传入），框架不隐藏滚动位置，便于做联动与持久化。
 - 边界：一个窗口一个滚动容器；不支持嵌套滚动、惯性滚动与横向滚动。
 
+### 无障碍属性
+
+`App.accessibilitySnapshot()` 返回最近一帧发布的节点摘要（名称 / 值 / 状态分列），双平台都可断言：
+
+```text
+[a11y] kind=3 name=输入框 value=已输入内容 state=0
+[a11y] kind=4 name=启用示例开关 value= state=1
+[a11y] kind=5 name=音量 value=50% state=0
+[a11y] kind=6 name=列表 value=6 项，选中第 1 项 state=0
+[a11y] kind=7 name=多行编辑区 value=第一行… state=0
+[a11y] kind=8 name=滚动区域 value=偏移 0 / 上限 120 state=0
+```
+
+- **名称与值分开**：控件名（如「输入框」）走 UIA `Name`，当前值走 `ValuePattern`（只读），
+  不再把值拼进名称——屏幕阅读器读「输入框，值 abc」比读「输入框：abc」更准确。
+- 状态位（复选框勾选）走 `TogglePattern`；按钮 `InvokePattern` 不变。
+- 类型映射：1 按钮 / 3 编辑框 / 4 复选框 / 5 滑块 / 6 列表 / 7 文档 / 8 窗格 / 0 文本。
+- Linux 侧暂无 AT-SPI 桥（`cw_uia_publish_node2` 是空实现），但快照本身可测，CI 用它防回归。
+
+
 
 ## 可选组件（Windows）
 

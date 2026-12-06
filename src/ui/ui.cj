@@ -102,6 +102,8 @@ public class App {
     private var taRows: Int32 = 10
     /* 通用滚动容器的偏移（DIP）：MVP 一个窗口一个滚动容器，与输入框/多行区一致 */
     private var scrollY: Int32 = 0
+    /* 最近一次发布的无障碍节点（供 accessibilitySnapshot() 断言） */
+    private var lastA11y: ArrayList<CwA11yNode> = ArrayList<CwA11yNode>()
     private var taUndo: ArrayList<EditState> = ArrayList<EditState>()
     private var taRedo: ArrayList<EditState> = ArrayList<EditState>()
 
@@ -1651,33 +1653,50 @@ public class App {
         return -1
     }
 
-    /* 发布无障碍快照（名称/类型/矩形，DIP）。动作模式不在 MVP 暴露，见 §5.3。 */
+    /* 发布无障碍快照（名称/值/类型/矩形，DIP）。名称与值分开：值走 ValuePattern。
+     * 动作模式（Invoke/Toggle）由 C 侧 UIA 桥按 kind 暴露，见 §5.3。 */
     private func publishA11yFrom(nodes: ArrayList<LayoutNode>): Unit {
         let out = ArrayList<CwA11yNode>()
         let valueText = this.typedText()
         let checkedNow = this.checked
         let ratioNow = this.ratio
+        let taText = this.textAreaText()
         for (n in nodes) {
             match (n.kind) {
-                case 0 => out.add(CwA11yNode(0, n.x, n.y, n.width, n.height, n.label, 0))
-                case 1 => out.add(CwA11yNode(1, n.x, n.y, n.width, n.height, n.label, 0))
+                case 0 => out.add(CwA11yNode(0, n.x, n.y, n.width, n.height, n.label, "", 0))
+                case 1 => out.add(CwA11yNode(1, n.x, n.y, n.width, n.height, n.label, "", 0))
                 case 3 =>
-                    let suffix: String = if (valueText.isEmpty()) { "" } else { "：" + valueText }
-                    out.add(CwA11yNode(3, n.x, n.y, n.width, n.height, "输入框" + suffix, 0))
+                    out.add(CwA11yNode(3, n.x, n.y, n.width, n.height, "输入框", valueText, 0))
                 case 4 =>
-                    let state: String = if (checkedNow) { "（已选中）" } else { "（未选中）" }
-                    out.add(CwA11yNode(4, n.x, n.y, n.width, n.height, n.label + state, if (checkedNow) { 1 } else { 0 }))
+                    out.add(CwA11yNode(4, n.x, n.y, n.width, n.height, n.label, "", if (checkedNow) { 1 } else { 0 }))
                 case 5 =>
                     let pct = Int32(ratioNow * 100.0 + 0.5)
-                    out.add(CwA11yNode(5, n.x, n.y, n.width, n.height, n.label + "（${pct}%）", 0))
+                    out.add(CwA11yNode(5, n.x, n.y, n.width, n.height, n.label, "${pct}%", 0))
                 case 6 =>
                     /* 列表对无障碍只暴露「N 项、当前选中第 M 项」，行内容由虚拟化滚动决定，不逐行展开 */
                     let selTxt = if (n.sel >= 0) { "，选中第 ${n.sel + 1} 项" } else { "" }
-                    out.add(CwA11yNode(6, n.x, n.y, n.width, n.height, "${n.items.size} 项列表${selTxt}", 0))
+                    out.add(CwA11yNode(6, n.x, n.y, n.width, n.height, "列表", "${n.items.size} 项${selTxt}", 0))
+                case 7 =>
+                    out.add(CwA11yNode(7, n.x, n.y, n.width, n.height, "多行编辑区", taText, 0))
+                case 8 =>
+                    let (content, viewport) = this.scrollMetrics()
+                    let maxOff: Int32 = if (content > viewport) { content - viewport } else { Int32(0) }
+                    out.add(CwA11yNode(8, n.x, n.y, n.width, n.height, "滚动区域",
+                        "偏移 ${this.scrollY} / 上限 ${maxOff}", 0))
                 case _ => ()
             }
         }
+        this.lastA11y = out
         publishA11y(out)
+    }
+
+    /* 无障碍快照的文本形式（双平台可断言：Linux 侧虽无 AT-SPI 桥，快照本身一样可测） */
+    public func accessibilitySnapshot(): String {
+        var text = ""
+        for (n in this.lastA11y) {
+            text = text + "[a11y] kind=${n.kind} name=${n.name} value=${n.value} state=${n.state}\n"
+        }
+        return text
     }
 
     private func dispatchClick(idx: Int32): Unit {

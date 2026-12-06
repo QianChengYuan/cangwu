@@ -342,11 +342,13 @@ static void render_placeholder(HWND h)
 /* ---- 可选 UIA 桥（cw_uia.dll 存在则启用，缺失静默降级） ---- */
 typedef void (CW_CALL *cw_uia_begin_fn)(void);
 typedef void (CW_CALL *cw_uia_node_fn)(int32_t, int32_t, int32_t, int32_t, int32_t, const char*, int32_t);
+typedef void (CW_CALL *cw_uia_node2_fn)(int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t);
 typedef void (CW_CALL *cw_uia_end_fn)(void);
 typedef LRESULT (CW_CALL *cw_uia_getobj_fn)(HWND, WPARAM, LPARAM);
 static HMODULE         g_uia;
 static cw_uia_begin_fn g_uia_begin;
 static cw_uia_node_fn  g_uia_node;
+static cw_uia_node2_fn g_uia_node2;
 static cw_uia_end_fn   g_uia_end;
 static cw_uia_getobj_fn g_uia_getobj;
 typedef void (CW_CALL *cw_uia_center_fn)(int32_t, int32_t*, int32_t*);
@@ -359,6 +361,7 @@ static void uia_load(void)
     if (g_uia) {
         g_uia_begin  = (cw_uia_begin_fn)GetProcAddress(g_uia, "cw_uia_publish_begin");
         g_uia_node   = (cw_uia_node_fn)GetProcAddress(g_uia, "cw_uia_publish_node");
+        g_uia_node2  = (cw_uia_node2_fn)GetProcAddress(g_uia, "cw_uia_publish_node2");
         g_uia_end    = (cw_uia_end_fn)GetProcAddress(g_uia, "cw_uia_publish_end");
         g_uia_getobj = (cw_uia_getobj_fn)GetProcAddress(g_uia, "cw_uia_handle_getobject");
         g_uia_center = (cw_uia_center_fn)GetProcAddress(g_uia, "cw_uia_node_center");
@@ -372,6 +375,24 @@ CW_API void CW_CALL cw_uia_publish_node(int32_t kind, int32_t x, int32_t y,
 {
     uia_load();
     if (g_uia_node) g_uia_node(kind, x, y, width, height, name, state);
+}
+CW_API void CW_CALL cw_uia_publish_node2(int32_t kind, int32_t x, int32_t y,
+                                         int32_t width, int32_t height, const char* name,
+                                         const char* value, int32_t state)
+{
+    uia_load();
+    /* 旧版 cw_uia.dll 没有 node2：把值拼回名称，保证值仍然可见 */
+    if (g_uia_node2) {
+        g_uia_node2(kind, x, y, width, height, name, value, state);
+    } else if (g_uia_node) {
+        char buf[512];
+        if (value && *value) {
+            snprintf(buf, sizeof(buf), "%s: %s", name ? name : "", value);
+            g_uia_node(kind, x, y, width, height, buf, state);
+        } else {
+            g_uia_node(kind, x, y, width, height, name, state);
+        }
+    }
 }
 CW_API void CW_CALL cw_uia_publish_end(void) { uia_load(); if (g_uia_end) g_uia_end(); }
 

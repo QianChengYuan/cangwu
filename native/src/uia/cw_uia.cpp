@@ -27,6 +27,7 @@ struct NodeCopy {
     int x = 0, y = 0, w = 0, h = 0;
     int state = 0;
     std::wstring name;
+    std::wstring value;   /* 输入框文本 / 滑块百分比 / 列表摘要，走 ValuePattern */
 };
 
 CRITICAL_SECTION g_lock;
@@ -47,6 +48,9 @@ long control_type(int kind) {
         case 3: return UIA_EditControlTypeId;
         case 4: return UIA_CheckBoxControlTypeId;
         case 5: return UIA_SliderControlTypeId;
+        case 6: return UIA_ListControlTypeId;
+        case 7: return UIA_DocumentControlTypeId;
+        case 8: return UIA_PaneControlTypeId;
         case 2: return UIA_GroupControlTypeId;
         default: return UIA_TextControlTypeId;
     }
@@ -56,7 +60,8 @@ class Provider final : public IRawElementProviderSimple,
                        public IRawElementProviderFragment,
                        public IRawElementProviderFragmentRoot,
                        public IInvokeProvider,
-                       public IToggleProvider {
+                       public IToggleProvider,
+                       public IValueProvider {
 public:
     Provider(HWND h, int idx) : hwnd_(h), idx_(idx) {}
 
@@ -81,6 +86,8 @@ public:
             *ppv = static_cast<IInvokeProvider*>(this);
         else if (riid == IID_IToggleProvider && k == 4)
             *ppv = static_cast<IToggleProvider*>(this);
+        else if (riid == IID_IValueProvider && (k == 3 || k == 5 || k == 7 || k == 8))
+            *ppv = static_cast<IValueProvider*>(this);
         else return E_NOINTERFACE;
         AddRef();
         return S_OK;
@@ -100,6 +107,8 @@ public:
             *p = static_cast<IInvokeProvider*>(this); AddRef();
         } else if (id == UIA_TogglePatternId && k == 4) {
             *p = static_cast<IToggleProvider*>(this); AddRef();
+        } else if (id == UIA_ValuePatternId && (k == 3 || k == 5 || k == 7 || k == 8)) {
+            *p = static_cast<IValueProvider*>(this); AddRef();
         }
         return S_OK;
     }
@@ -121,6 +130,23 @@ public:
         PostMessageW(hwnd_, CW_MSG_UIA_MSG, (WPARAM)idx_, (LPARAM)1);
         return S_OK;
     }
+    // ---- IValueProvider（输入框/滑块/多行区/滚动容器，只读）----
+    HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR) override {
+        return UIA_E_NOTSUPPORTED;   /* 只读：写入由用户键入触发 */
+    }
+    HRESULT STDMETHODCALLTYPE get_Value(BSTR* p) override {
+        if (!p) return E_INVALIDARG;
+        NodeCopy n;
+        std::wstring v = snapshot(idx_, n) ? n.value : std::wstring();
+        *p = SysAllocString(v.c_str());
+        return *p ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* p) override {
+        if (!p) return E_INVALIDARG;
+        *p = TRUE;
+        return S_OK;
+    }
+
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID id, VARIANT* p) override {
         if (!p) return E_INVALIDARG;
         VariantInit(p);
@@ -128,6 +154,11 @@ public:
         switch (id) {
         case UIA_ControlTypePropertyId:
             p->vt = VT_I4; p->lVal = control_type(idx_ == 0 ? 2 : n.kind); return S_OK;
+        case UIA_ValueValuePropertyId:
+            if (!has) return S_OK;
+            p->vt = VT_BSTR;
+            p->bstrVal = SysAllocString(n.value.c_str());
+            return p->bstrVal ? S_OK : E_OUTOFMEMORY;
         case UIA_NamePropertyId:
             if (idx_ == 0) { p->vt = VT_BSTR; p->bstrVal = SysAllocString(L"苍梧应用"); }
             else { p->vt = VT_BSTR; p->bstrVal = SysAllocString(n.name.c_str()); }
@@ -308,16 +339,23 @@ CW_API void CW_CALL cw_uia_publish_begin(void) {
     LeaveCriticalSection(&g_lock);
 }
 
-CW_API void CW_CALL cw_uia_publish_node(int32_t kind, int32_t x, int32_t y,
-                                        int32_t width, int32_t height, const char* name,
-                                        int32_t state) {
+CW_API void CW_CALL cw_uia_publish_node2(int32_t kind, int32_t x, int32_t y,
+                                         int32_t width, int32_t height, const char* name,
+                                         const char* value, int32_t state) {
     if (!g_lock_ready) return;
     NodeCopy n;
     n.kind = kind; n.x = x; n.y = y; n.w = width; n.h = height; n.state = state;
     n.name = utf8_to_wide(name);
+    n.value = utf8_to_wide(value);
     EnterCriticalSection(&g_lock);
     if (g_build.size() < 256) g_build.push_back(std::move(n));
     LeaveCriticalSection(&g_lock);
+}
+
+CW_API void CW_CALL cw_uia_publish_node(int32_t kind, int32_t x, int32_t y,
+                                        int32_t width, int32_t height, const char* name,
+                                        int32_t state) {
+    cw_uia_publish_node2(kind, x, y, width, height, name, nullptr, state);
 }
 
 CW_API void CW_CALL cw_uia_publish_end(void) {

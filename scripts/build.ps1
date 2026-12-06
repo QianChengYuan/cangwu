@@ -118,7 +118,21 @@ try {
     if (Test-Path build\cw_skia.dll) { Copy-Item build\cw_skia.dll target\release\bin\cw_skia.dll -Force }
 
     # 可选：无障碍桥 cw_uia.dll（MSVC + Windows SDK；缺失时静默降级，不影响主构建）
-    $vcvars = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat'
+    # vcvars 位置随 VS 版本/产品名变化（Community / BuildTools / Professional…），逐个候选探测
+    $vcvars = $null
+    $pf = ${env:ProgramFiles}; $pf86 = ${env:ProgramFiles(x86)}
+    foreach ($ed in @('Community', 'BuildTools', 'Professional', 'Enterprise')) {
+        foreach ($ver in @('18', '2022', '17')) {
+            foreach ($root in @($pf, $pf86)) {
+                if (-not $root) { continue }
+                $cand = Join-Path $root "Microsoft Visual Studio\$ver\$ed\VC\Auxiliary\Build\vcvars64.bat"
+                if (Test-Path $cand) { $vcvars = $cand; break }
+            }
+            if ($vcvars) { break }
+        }
+        if ($vcvars) { break }
+    }
+    if (-not (Test-Path build)) { New-Item -ItemType Directory -Force build | Out-Null }
     if (Test-Path $vcvars) {
         $uia = 'build\cw_uia.dll'
         if (-not (Test-Path native\src\uia\cw_uia.cpp)) { }
@@ -176,6 +190,8 @@ try {
     "OK: $exe"
 }
 finally { Pop-Location }
+
+
 
 
 
