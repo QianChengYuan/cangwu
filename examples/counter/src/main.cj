@@ -102,7 +102,7 @@ main(args: Array<String>): Int64 {
             /* 每个控件都要有「名称 + 值分开」的行 */
             pass = pass && snap.contains("kind=3 name=输入框 value=")
             pass = pass && snap.contains("kind=4 name=启用示例开关")
-            pass = pass && (snap.contains("state=0") || snap.contains("state=1"))
+            pass = pass && (snap.contains("state=0") || snap.contains("state=1") || snap.contains("state=2") || snap.contains("state=3"))
             pass = pass && snap.contains("kind=5 name=音量 value=")
             pass = pass && snap.contains("kind=6 name=列表 value=6 项")
             pass = pass && snap.contains("kind=7 name=多行编辑区 value=多行编辑区 A")

@@ -216,6 +216,43 @@ else
   echo "[smoke] 跳过 AT-SPI 桥检查（缺少 dbus-run-session/gdbus）"
 fi
 
+# ---- AT-SPI 事件：点击后必须发出 PropertyChange（focused / accessible-name）----
+if command -v dbus-monitor >/dev/null 2>&1 && command -v dbus-run-session >/dev/null 2>&1 && [ -x "$OUT/xsend" ]; then
+  EV_LOG="$OUT/atspi-events.log"
+  timeout 45 dbus-run-session -- bash -c '
+    export DISPLAY="${DISPLAY:-:0}"
+    export CW_ATSPI_BUS=session
+    export CW_ATSPI_EVENTS=1
+    dbus-monitor "type=signal,interface=org.a11y.atspi.Event.Object" > "'"$EV_LOG"'" 2>&1 &
+    MON=$!
+    sleep 0.5
+    "'"$BIN"'" >/dev/null 2>&1 &
+    APP=$!
+    sleep 3
+    "'"$OUT"'/xsend" cangwu demo >/dev/null 2>&1
+    sleep 1.2
+    "'"$OUT"'/xsend" cangwu close >/dev/null 2>&1
+    wait $APP 2>/dev/null
+    sleep 0.2
+    kill $MON 2>/dev/null
+    exit 0
+  ' >/dev/null 2>&1 || true
+  ev_count=$(grep -ac "member=PropertyChange" "$EV_LOG" 2>/dev/null || echo 0)
+  if [ "${ev_count:-0}" -lt 1 ]; then
+    echo "[smoke] AT-SPI 事件未发出：" >&2
+    tail -10 "$EV_LOG" >&2
+    exit 1
+  fi
+  if ! grep -aq 'string "focused"' "$EV_LOG" || ! grep -aq 'string "accessible-name"' "$EV_LOG"; then
+    echo "[smoke] AT-SPI 事件缺少 focused 或 accessible-name：" >&2
+    grep -a -A4 "member=PropertyChange" "$EV_LOG" | head -12 >&2
+    exit 1
+  fi
+  echo "[smoke] AT-SPI 事件通过（PropertyChange × ${ev_count}，含 focused 与 accessible-name）"
+else
+  echo "[smoke] 跳过 AT-SPI 事件检查（缺少 dbus-monitor 或 xsend）"
+fi
+
 # ---- 应用级（两条退出路径）----
 app_round() {
   local mode="$1" shot="$2"

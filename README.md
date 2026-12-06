@@ -199,7 +199,11 @@ gdbus call --session --dest org.cangwu.a11y \
 - 总线选择顺序：`AT_SPI_BUS_ADDRESS` → 向 `org.a11y.Bus` 询问 → 会话总线；调试时可用
   `CW_ATSPI_BUS=session` 强制会话总线（此时名字固定为 `org.cangwu.a11y`，便于 `gdbus` 调用）。
 - 环境依赖：`libdbus-1-dev`（Ubuntu）。没有 D-Bus 时会静默降级为纯内存快照，`--a11y-test` 仍可断言。
-- 边界：只发布树结构，不发送 AT-SPI 焦点/值变更事件；角色名为近似映射；`accerciser` 需要真实的 at-spi 总线。
+- 事件：窗口树变化时会发出 `org.a11y.atspi.Event.Object.PropertyChange`（签名 `siiv(so)`），
+  三类 detail：`focused`（键盘焦点进出，节点 `state` 第 1 位）、`accessible-value`（值变化）、`accessible-name`（名称变化）。
+  真实注册中心通过 `org.a11y.atspi.Registry.RegisterEvent` 订阅；自测时设 `CW_ATSPI_EVENTS=1` 直接打开，
+  用 `dbus-monitor "type=signal,interface=org.a11y.atspi.Event.Object"` 观察。
+- 边界：不发送 selection/state-changed 等其余事件；角色名为近似映射；`accerciser`/Orca 需要真实的 at-spi 总线（冒烟里用 `dbus-run-session` 自建）。
 
 - **触摸输入**：通过 XInput2 接收 `XI_TouchBegin/Update/End` 并合成为指针事件，触摸屏点按与拖动能直接驱动现有控件（指针本身仍走 core 事件，避免同一动作重复投递）。
 - **多屏 DPI**：未设置 `Xft.dpi` 时按 RandR 各显示器的物理尺寸估算缩放（取最清晰的一块），显示器热插拔/改分辨率会重算并通知界面。
@@ -223,7 +227,7 @@ gdbus call --session --dest org.cangwu.a11y \
   不再把值拼进名称——屏幕阅读器读「输入框，值 abc」比读「输入框：abc」更准确。
 - 状态位（复选框勾选）走 `TogglePattern`；按钮 `InvokePattern` 不变。
 - 类型映射：1 按钮 / 3 编辑框 / 4 复选框 / 5 滑块 / 6 列表 / 7 文档 / 8 窗格 / 0 文本。
-- Linux 侧暂无 AT-SPI 桥（`cw_uia_publish_node2` 是空实现），但快照本身可测，CI 用它防回归。
+- Linux 侧 AT-SPI 桥已具备（树查询 + 焦点/值/名称事件）；Windows 走 UIA，`state` 位定义两端一致（0x1 勾选、0x2 焦点，`UIA_HasKeyboardFocusPropertyId` 读第 1 位）。
 
 
 

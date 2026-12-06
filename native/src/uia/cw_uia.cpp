@@ -123,7 +123,8 @@ public:
     HRESULT STDMETHODCALLTYPE get_ToggleState(ToggleState* p) override {
         if (!p) return E_INVALIDARG;
         NodeCopy n; bool has = snapshot(idx_, n);
-        *p = (has && n.state) ? ToggleState_On : ToggleState_Off;
+        /* state 位定义与 AT-SPI 侧一致：0x1 选中/勾选、0x2 键盘焦点 */
+        *p = (has && (n.state & 1)) ? ToggleState_On : ToggleState_Off;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Toggle() override {
@@ -170,6 +171,10 @@ public:
         case UIA_IsControlElementPropertyId:
         case UIA_IsContentElementPropertyId:
             p->vt = VT_BOOL; p->boolVal = VARIANT_TRUE; return S_OK;
+        case UIA_HasKeyboardFocusPropertyId:
+            p->vt = VT_BOOL;
+            p->boolVal = (has && (n.state & 2)) ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
         case UIA_ProcessIdPropertyId:
             p->vt = VT_I4; p->lVal = (LONG)GetCurrentProcessId(); return S_OK;
         case UIA_FrameworkIdPropertyId:

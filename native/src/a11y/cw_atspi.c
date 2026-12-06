@@ -56,6 +56,14 @@ static int g_thread_started = 0;
 static char g_bus_name[128] = ATSPI_BUS_NAME;
 static char g_listener[128] = ""; /* Embed 进来的注册中心总线名 */
 
+/* 事件通知：前一步快照用于 diff 出「焦点变化 / 值变化 / 名称变化」，
+ * 只在注册中心调用 Registry.RegisterEvent（或 CW_ATSPI_EVENTS=1 自测）时才发信号。 */
+static atspi_node g_prev[ATSPI_MAX_NODES];
+static int32_t g_prev_count = 0;
+static int g_ev_focused = 0;
+static int g_ev_value = 0;
+static int g_ev_name = 0;
+
 /* ---------------------------------------------------------------- 角色 */
 
 /*
@@ -148,6 +156,9 @@ static const char* kIntrospectRoot =
     "  </interface>"
     "  <interface name=\"org.a11y.atspi.Socket\">"
     "    <method name=\"Embed\"><arg type=\"o\" direction=\"in\"/><arg type=\"(so)\" direction=\"out\"/></method>"
+    "  </interface>"
+    "  <interface name=\"org.a11y.atspi.Registry\">"
+    "    <method name=\"RegisterEvent\"><arg type=\"s\" direction=\"in\"/></method>"
     "  </interface>"
     "  <interface name=\"org.a11y.atspi.Application\">"
     "    <method name=\"GetLocale\"><arg type=\"s\" direction=\"out\"/></method>"
@@ -304,6 +315,23 @@ static DBusHandlerResult handle_method(DBusConnection* conn, DBusMessage* m, con
         } else {
             reply = dbus_message_new_error(m, DBUS_ERROR_INVALID_ARGS, "expected object path");
         }
+    } else if (strcmp(iface, "org.a11y.atspi.Registry") == 0 &&
+               strcmp(member, "RegisterEvent") == 0) {
+        const char* ev = NULL;
+        if (dbus_message_get_args(m, NULL, DBUS_TYPE_STRING, &ev, DBUS_TYPE_INVALID) && ev) {
+            pthread_mutex_lock(&g_mu);
+            if (strstr(ev, "property-change:focused") != NULL) {
+                g_ev_focused = 1;
+            }
+            if (strstr(ev, "property-change:accessible-value") != NULL) {
+                g_ev_value = 1;
+            }
+            if (strstr(ev, "property-change:accessible-name") != NULL) {
+                g_ev_name = 1;
+            }
+            pthread_mutex_unlock(&g_mu);
+        }
+        reply = dbus_message_new_method_return(m);
     } else if (strcmp(iface, "org.a11y.atspi.Application") == 0 && strcmp(member, "GetLocale") == 0) {
         reply = make_reply_string(m, "zh_CN.UTF-8");
     } else if (strcmp(iface, "org.freedesktop.DBus.Properties") == 0 &&
@@ -390,6 +418,13 @@ static void register_paths(DBusConnection* conn)
 
 static void connect_bus(void)
 {
+    dbus_threads_init_default(); /* 发布线程与 D-Bus 服务线程并发访问连接，必须先初始化线程支持 */
+    if (getenv("CW_ATSPI_EVENTS") != NULL) {
+        /* 自测用：不经注册中心，直接打开三类事件 */
+        g_ev_focused = 1;
+        g_ev_value = 1;
+        g_ev_name = 1;
+    }
     const char* env = getenv("AT_SPI_BUS_ADDRESS");
     const char* force = getenv("CW_ATSPI_BUS");   /* 自测用：设为 session 就只用会话总线 */
     char* queried = NULL;
@@ -471,11 +506,133 @@ CW_API void CW_CALL cw_uia_publish_node(int32_t kind, int32_t x, int32_t y, int3
     snapshot_push(kind, x, y, width, height, name, NULL, state);
 }
 
+/* 事件信号：at-spi2 约定 org.a11y.atspi.Event.Object / PropertyChange，
+ * 签名 siiv(so)：detail1、detail2、detail3、any_data（变体）、源 (总线名, 路径)。 */
+static void node_path(int32_t idx, char* out, size_t cap)
+{
+    snprintf(out, cap, ATSPI_PATH_PREFIX "%d", idx);
+}
+
+static void emit_property_change(int32_t idx, const char* detail, int is_bool, int bval,
+                                 const char* sval)
+{
+    if (!g_conn) {
+        return;
+    }
+    char path[160];
+    node_path(idx, path, sizeof(path));
+    DBusMessage* msg = dbus_message_new_signal(path, "org.a11y.atspi.Event.Object",
+                                               "PropertyChange");
+    if (!msg) {
+        return;
+    }
+    DBusMessageIter it, sub, st;
+    dbus_message_iter_init_append(msg, &it);
+    const char* d = detail;
+    int32_t zero = 0;
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &d);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &zero);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &zero);
+    if (is_bool) {
+        dbus_bool_t b = bval ? TRUE : FALSE;
+        dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "b", &sub);
+        dbus_message_iter_append_basic(&sub, DBUS_TYPE_BOOLEAN, &b);
+    } else {
+        const char* sv = sval ? sval : "";
+        dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &sub);
+        dbus_message_iter_append_basic(&sub, DBUS_TYPE_STRING, &sv);
+    }
+    dbus_message_iter_close_container(&it, &sub);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_STRUCT, NULL, &st);
+    const char* sender = dbus_bus_get_unique_name(g_conn);
+    const char* sp = sender ? sender : "";
+    /* 注意：STRING/OBJECT_PATH 的 append_basic 要的是 char**（指向指针的指针），不是 char* */
+    const char* pth = path;
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &sp);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_OBJECT_PATH, &pth);
+    dbus_message_iter_close_container(&it, &st);
+    dbus_connection_send(g_conn, msg, NULL);
+    dbus_connection_flush(g_conn);
+    dbus_message_unref(msg);
+}
+
+typedef struct a11y_ev {
+    int32_t idx;
+    int kind; /* 0 焦点进入 1 焦点离开 2 值变化 3 名称变化 */
+    char text[ATSPI_NAME_MAX];
+} a11y_ev;
+
 CW_API void CW_CALL cw_uia_publish_end(void)
 {
+    a11y_ev evs[32];
+    int nev = 0;
+    int32_t old_focus = -1;
+    int32_t new_focus = -1;
+    int32_t i;
+
     pthread_mutex_lock(&g_mu);
     g_publishing = 0;
+    for (i = 0; i < g_count; i++) {
+        if ((g_nodes[i].state & 2) != 0) {
+            new_focus = i;
+            break;
+        }
+    }
+    for (i = 0; i < g_prev_count; i++) {
+        if ((g_prev[i].state & 2) != 0) {
+            old_focus = i;
+            break;
+        }
+    }
+    if (g_ev_focused != 0 && new_focus != old_focus) {
+        if (old_focus >= 0 && nev < 32) {
+            evs[nev].idx = old_focus;
+            evs[nev].kind = 1;
+            nev++;
+        }
+        if (new_focus >= 0 && nev < 32) {
+            evs[nev].idx = new_focus;
+            evs[nev].kind = 0;
+            nev++;
+        }
+    }
+    for (i = 0; i < g_count && i < g_prev_count && nev < 32; i++) {
+        if (g_nodes[i].kind != g_prev[i].kind) {
+            continue;
+        }
+        if (g_ev_value != 0 && strcmp(g_nodes[i].value, g_prev[i].value) != 0) {
+            evs[nev].idx = i;
+            evs[nev].kind = 2;
+            snprintf(evs[nev].text, sizeof(evs[nev].text), "%s", g_nodes[i].value);
+            nev++;
+        } else if (g_ev_name != 0 && strcmp(g_nodes[i].name, g_prev[i].name) != 0) {
+            evs[nev].idx = i;
+            evs[nev].kind = 3;
+            snprintf(evs[nev].text, sizeof(evs[nev].text), "%s", g_nodes[i].name);
+            nev++;
+        }
+    }
+    if (g_count > 0) {
+        memcpy(g_prev, g_nodes, sizeof(atspi_node) * (size_t)g_count);
+    }
+    g_prev_count = g_count;
     pthread_mutex_unlock(&g_mu);
+
+    if (getenv("CW_DEBUG_ATSPI") != NULL) {
+        fprintf(stderr, "[cw-atspi] publish end count=%d prev=%d nev=%d focused(new=%d old=%d) conn=%p\n",
+                (int)g_count, (int)g_prev_count, nev, (int)new_focus, (int)old_focus, (void*)g_conn);
+    }
+    for (i = 0; i < nev; i++) {
+        if (evs[i].kind == 0) {
+            emit_property_change(evs[i].idx, "focused", 1, 1, NULL);
+        } else if (evs[i].kind == 1) {
+            emit_property_change(evs[i].idx, "focused", 1, 0, NULL);
+        } else if (evs[i].kind == 2) {
+            emit_property_change(evs[i].idx, "accessible-value", 0, 0, evs[i].text);
+        } else {
+            emit_property_change(evs[i].idx, "accessible-name", 0, 0, evs[i].text);
+        }
+    }
 }
 
 /* 供自测/诊断：当前已发布的节点数（未在 abi.h 导出，仅 C 层测试可用） */
