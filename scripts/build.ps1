@@ -151,6 +151,17 @@ try {
     }
     Pop-Location
 
+    # 多行编辑器示例（TextArea + 自定义视图）
+    Push-Location examples\editor_demo
+    $edLog = & $cjpm build 2>&1 | Out-String
+    $edRc = $LASTEXITCODE
+    if ($edRc -ne 0) {
+        ($edLog -split "`n" | Select-Object -Last 20) | ForEach-Object { $_ }
+        Pop-Location
+        throw 'cjpm build failed: examples\editor_demo'
+    }
+    Pop-Location
+
     "OK: $exe"
 }
 finally { Pop-Location }

@@ -249,6 +249,16 @@ Assert "clipboard roundtrip (App API)" ($ctCode -eq 0 -and $ctOut -match '\[clip
     $ltCode = $LASTEXITCODE
     Assert "virtual list range (App API)" ($ltCode -eq 0 -and $ltOut -match '\[list-test\] ok=true')
 
+    # 多行编辑区：折行 / 插入 / 撤销（editor_demo 示例；逻辑断言，不依赖像素）
+    $edExe = Join-Path $root 'examples\editor_demo\target\release\bin\main.exe'
+    if (-not (Test-Path $edExe)) {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') | Out-Null
+    }
+    if (-not (Test-Path $edExe)) { throw 'build.ps1 未产出 examples\editor_demo\target\release\bin\main.exe' }
+    $edOut = & $edExe --textarea-test 2>&1 | Out-String
+    $edCode = $LASTEXITCODE
+    Assert "textarea wrap/insert/undo (App API)" ($edCode -eq 0 -and $edOut -match '\[textarea-test\] ok=true')
+
 foreach ($b in $list) { Run-One $b.l $b.b }
     Remove-Item Env:CW_BACKEND -ErrorAction SilentlyContinue
 

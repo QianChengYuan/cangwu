@@ -57,11 +57,13 @@ cangwu = { path = "<本仓库>" }
 |---|---|
 | `examples/counter` | 按钮计数 + 输入框 + 复选框 + 滑块 + 模态视图 |
 | `examples/list_demo` | `setView` 自定义视图 + 虚拟化列表（1000 项只画可见 12 行）|
+| `examples/editor_demo` | 多行编辑区 `TextArea`（折行 + 可见行滚动 + 光标闪烁 + 撤销/剪贴板）|
 | `examples/hello_counter` | 最小可运行入口（库化验证） |
 
 ```bash
 cd examples/counter && cjpm build && ./target/release/bin/main
 cd examples/list_demo && cjpm build && ./target/release/bin/main
+cd examples/editor_demo && cjpm build && ./target/release/bin/main
 ```
 
 ## 输入法与文本输入
@@ -116,6 +118,25 @@ app.setView(Some({ =>
 - 绘制成本与数据量无关：`listVisibleRange()` 返回 `(首行, 末行, 总数)`，`listTextAt(i)` 取行文本。
 - `listView` 的可见行高度由 `Element` 树固定，滚动只改首行下标，不重建整棵元素树。
 - `app.setView(None)` 恢复内置演示页。
+
+### 多行编辑区（TextArea）
+
+```cangjie
+app.setTextAreaText("第一行\n第二行")   // 初始内容
+app.setView(Some({ => column([textArea("在这里输入……")]) }))
+
+app.textAreaText()          // 当前全文
+app.textAreaLineCount()     // 折行后的总行数
+app.textAreaVisibleRange()  // (首行, 末行, 总行数)
+app.insertTextArea("插入")  // 在光标处插入（工具栏/测试用）
+app.undoTextArea()
+app.setTextAreaRows(12)     // 可见行数（默认 10）
+```
+
+- 只绘制可见行：折行后的行数增长不影响绘制成本，右侧自动出现滚动条。
+- 键盘：`Enter` 换行（不触发提交）、`↑↓` 保持列号移动、`PgUp·PgDn` 翻页、`Home·End` 行首尾、
+  `Ctrl+A` 全选、`Shift+方向键` 扩展选区、`Ctrl+C/V/X` 剪贴板、`Ctrl+Z/Y` 撤销重做；光标 530ms 闪烁。
+- 边界：一个窗口只支持一个多行区（与输入框同属 MVP 范围），双击不选词，不显示行号。
 
 ## 可选组件（Windows）
 

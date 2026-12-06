@@ -40,6 +40,7 @@ export LD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/linux_x86_64_cjnative${LD_LIBR
 if [ "$BUILD" -eq 1 ]; then
   bash "$ROOT/scripts/build.sh" >"$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
   ( cd "$ROOT/examples/list_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
+  ( cd "$ROOT/examples/editor_demo" && cjpm build >>"$OUT/build.log" 2>&1 ) || { tail -30 "$OUT/build.log"; exit 1; }
 fi
 
 if [ -z "${DISPLAY:-}" ]; then
@@ -104,6 +105,25 @@ if ! grep -q "\[list-test\] ok=true" "$LIST_LOG"; then
   exit 1
 fi
 echo "[smoke] 虚拟化列表通过（可见区间 0..12 / 夹取边界 / 行数切换）"
+
+# ---- 多行编辑区：折行 / 插入 / 撤销（editor_demo 示例）----
+EDITOR_BIN="examples/editor_demo/target/release/bin/main"
+if [ ! -x "$EDITOR_BIN" ]; then
+  echo "[smoke] 缺少 $EDITOR_BIN，先构建 editor_demo 示例" >&2
+  exit 1
+fi
+EDITOR_LOG="$OUT/editor.log"
+if ! timeout 30 "$EDITOR_BIN" --textarea-test >"$EDITOR_LOG" 2>&1; then
+  echo "[smoke] 多行编辑区自检失败：" >&2
+  tail -20 "$EDITOR_LOG" >&2
+  exit 1
+fi
+if ! grep -q "\[textarea-test\] ok=true" "$EDITOR_LOG"; then
+  echo "[smoke] 多行编辑区断言失败：" >&2
+  tail -20 "$EDITOR_LOG" >&2
+  exit 1
+fi
+echo "[smoke] 多行编辑区通过（折行 / 插入 / 撤销）"
 
 # ---- 应用级（两条退出路径）----
 app_round() {

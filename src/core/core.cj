@@ -151,6 +151,8 @@ public enum Element {
     | Slider(String, Float64, (Float64) -> Unit)
     /* 虚拟化列表：只绘制可见行；sel = 当前选中行，scroll = 首行下标，rows = 可见行数 */
     | ListView(Array<String>, Int32, Int32, Int32, (Int32) -> Unit)
+    /* 多行文本编辑区：placeholder 为空时显示提示文字；编辑状态由界面层持有（同 TextInput） */
+    | TextArea(String)
 }
 
 public func column(children: Array<Element>): Element {
@@ -188,6 +190,10 @@ public func slider(label: String, ratio: Float64, onChange: (Float64) -> Unit): 
 /* 虚拟化列表：items 全量保存，但布局/绘制只处理 [scroll, scroll+rows) 区间 */
 public func listView(items: Array<String>, selected: Int32, scroll: Int32, rows: Int32, onSelect: (Int32) -> Unit): Element {
     return Element.ListView(items, selected, scroll, rows, onSelect)
+}
+
+public func textArea(placeholder: String): Element {
+    return Element.TextArea(placeholder)
 }
 
 /* 布局节点：渲染/命中测试共享（坐标与尺寸均为 DIP） */
@@ -259,6 +265,9 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
         case ListView(_, _, _, rows, _) =>
             let w = if (360.0 > availW) { availW } else { 360.0 }
             return (w, Float64(rows) * 28.0 + 2.0)
+        case TextArea(_) =>
+            let w = if (480.0 > availW) { availW } else { 480.0 }
+            return (w, textHeight(16.0) * 10.0 + 16.0)
         case Column(children) =>
             var w: Float64 = 0.0
             var h: Float64 = 0.0
@@ -351,6 +360,16 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             n.scroll = scroll
             n.rows = rows
             n.onSelect = Some(onSelect)
+            out.add(n)
+        case TextArea(placeholder) =>
+            let w = if (480.0 > availW) { availW } else { 480.0 }
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = Int32(w + 0.5)
+            n.height = Int32(textHeight(16.0) * 10.0 + 16.0 + 0.5)
+            n.label = placeholder
+            n.kind = 7
             out.add(n)
         case Spacer(h) =>
             let n = LayoutNode()

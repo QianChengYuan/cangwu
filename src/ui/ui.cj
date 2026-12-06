@@ -94,6 +94,14 @@ public class App {
     private var lastClickMs: Int64 = 0
     private var lastClickX: Float32 = 0.0
     private var lastClickY: Float32 = 0.0
+    /* 多行编辑区（TextArea）：独立于输入框的缓冲、光标、选择、撤销栈与滚动行 */
+    private var taChars: ArrayList<String> = ArrayList<String>()
+    private var taCaret: Int32 = 0
+    private var taAnchor: Int32 = 0
+    private var taScroll: Int32 = 0
+    private var taRows: Int32 = 10
+    private var taUndo: ArrayList<EditState> = ArrayList<EditState>()
+    private var taRedo: ArrayList<EditState> = ArrayList<EditState>()
 
     /* 渲染线程与尺寸快照（C UI 线程写、渲染线程读，统一在 sizeLock 下） */
     private let renderQ = LinkedBlockingQueue<RenderJob>(4)
@@ -249,12 +257,16 @@ public class App {
                     this.sizeLock.lock()
                     let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
                     layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
-                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6)) {
+                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6 || nodes[Int64(this.pressedIdx)].kind == 7)) {
                         let node = nodes[Int64(this.pressedIdx)]
                         this.focusIdx = this.focusableIndex(nodes, this.pressedIdx)
                         println("[focus] control #${this.focusIdx} kind=${node.kind}")
                         if (node.kind == 6) {
                             /* 列表只在这里拿焦点；具体选中行由 PointerButtonUp 的 dispatchClick 处理 */
+                        }
+                        if (node.kind == 7) {
+                            /* 多行区：按下即定位光标（选择由 Shift+方向键扩展） */
+                            this.taSetCaretAt(node.x, node.y, x, y)
                         }
                         if (node.kind == 3) {
                             /* 双击（400ms 内、位移 < 6 DIP）选中整词，否则只定位光标 */
@@ -309,6 +321,15 @@ public class App {
                             println("[list] scroll first=${v} rows=${this.listRows} total=${n}")
                             this.requestRedraw()
                             scrolled = true
+                        } else if (Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 7) {
+                            let lines7 = this.taLines(this.taWrapWidth())
+                            let rows7: Int32 = if (this.taRows > 0) { this.taRows } else { Int32(1) }
+                            let maxS7: Int32 = if (Int32(lines7.size) > rows7) { Int32(lines7.size) - rows7 } else { Int32(0) }
+                            this.taScroll = this.taScroll + (if (e.c > 0) { -1 } else { 1 })
+                            if (this.taScroll < 0) { this.taScroll = 0 }
+                            if (this.taScroll > maxS7) { this.taScroll = maxS7 }
+                            this.requestRedraw()
+                            scrolled = true
                         } else if (Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 3) {
                             let lines = this.inputLines(264.0)
                             let maxS: Int32 = if (lines.size > Int64(3)) { Int32(lines.size) - 3 } else { Int32(0) }
@@ -325,7 +346,18 @@ public class App {
             case KeyUp => this.reportKey(false, e)
             case Text =>
                 println("[text] codepoint=${e.a}")
-                if (this.focusIsInput()) {
+                if (this.focusIsTextArea()) {
+                    if (e.a == 8) {
+                        this.taSnapshot()
+                        this.taDeleteBackward()
+                    } else if (e.a >= 32) {
+                        this.taSnapshot()
+                        this.taInsertText(codepointToString(e.a))
+                    }
+                    this.preedit.clear()
+                    println("[textarea] len=${this.taChars.size} caret=${this.taCaret}")
+                    this.requestRedraw()
+                } else if (this.focusIsInput()) {
                     if (e.a == 8) {
                         this.snapshot()
                         this.deleteBackward()
@@ -375,6 +407,35 @@ public class App {
         if (ctrl && (vk == 81 || vk == 87)) {
             this.close()
             return
+        }
+        if (this.focusIsTextArea()) {
+            /* 多行区：Enter 插入换行而不是提交 */
+            if (ctrl && vk == 67) { this.taCopy(); return }
+            if (ctrl && vk == 88) { this.taCut(); return }
+            if (ctrl && vk == 86) { this.taPaste(); return }
+            if (ctrl && vk == 90) { this.taUndoStep(); return }
+            if (ctrl && vk == 89) { this.taRedoStep(); return }
+            if (vk == 13) {
+                this.taSnapshot()
+                this.taInsertText("\n")
+                this.requestRedraw()
+                return
+            }
+            if (vk == 38) { this.taMoveLine(-1, shift); return }
+            if (vk == 40) { this.taMoveLine(1, shift); return }
+            if (vk == 37) { this.taMoveChar(-1, shift); return }
+            if (vk == 39) { this.taMoveChar(1, shift); return }
+            if (vk == 36) { this.taLineEdge(false, shift); return }
+            if (vk == 35) { this.taLineEdge(true, shift); return }
+            if (vk == 33) { this.taMoveLine(-this.taRows, shift); return }
+            if (vk == 34) { this.taMoveLine(this.taRows, shift); return }
+            if (vk == 65 && ctrl) {
+                this.taAnchor = 0
+                this.taCaret = Int32(this.taChars.size)
+                this.taEnsureVisible()
+                this.requestRedraw()
+                return
+            }
         }
         if (this.focusIsInput()) {
             /* 剪贴板与撤销重做：X11 与 Win32 的 VK 值一致（C/X/V/Z/Y/A） */
@@ -902,7 +963,7 @@ public class App {
         layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
                 if (k == this.focusIdx) {
                     return n.kind == 6
                 }
@@ -925,7 +986,7 @@ public class App {
         var i: Int32 = 0
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
                 if (i == nodeIdx) {
                     return k
                 }
@@ -944,7 +1005,7 @@ public class App {
         var i: Int32 = 0
         var k: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
                 if (k == this.focusIdx) {
                     return n.kind == 3
                 }
@@ -962,7 +1023,7 @@ public class App {
         var c: Int32 = 0
         var i: Int32 = 0
         for (n in nodes) {
-            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) { c++ }
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) { c++ }
         }
         return c
     }
@@ -1122,6 +1183,347 @@ public class App {
     }
 
     /* 命中测试：按钮节点（kind==1）包含 DIP 点则返回节点下标，否则 -1 */
+    /* ---- 多行编辑区（TextArea）：折行、光标、选择、撤销、滚动 ---- */
+
+    private func taText(): String {
+        return this.joinChars(this.taChars)
+    }
+
+    /* 折行宽度：节点内宽减去左右内边距与滚动条宽度 */
+    private func taWrapWidth(): Float64 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        for (n in nodes) {
+            if (n.kind == 7) {
+                let ww = Float64(n.width) - 22.0
+                /* 首帧前 renderW 可能为 0，此时退回默认宽度，避免每个字符都折行 */
+                return if (ww > 80.0) { ww } else { 458.0 }
+            }
+        }
+        return 458.0
+    }
+
+    private func taLines(wrapW: Float64): ArrayList<InputLine> {
+        let lines = ArrayList<InputLine>()
+        var cur = ArrayList<String>()
+        var w = 0.0
+        var start: Int32 = 0
+        var i: Int32 = 0
+        for (ch in this.taChars) {
+            if (ch == "\n") {
+                lines.add(InputLine(start, this.joinChars(cur), w))
+                cur = ArrayList<String>()
+                w = 0.0
+                start = i + 1
+            } else {
+                let cw = textWidth(ch, 16.0)
+                if (cur.size > 0 && w + cw > wrapW) {
+                    lines.add(InputLine(start, this.joinChars(cur), w))
+                    cur = ArrayList<String>()
+                    w = 0.0
+                    start = i
+                }
+                cur.add(ch)
+                w = w + cw
+            }
+            i++
+        }
+        lines.add(InputLine(start, this.joinChars(cur), w))
+        return lines
+    }
+
+    private func taLineOf(lines: ArrayList<InputLine>): Int32 {
+        var idx: Int32 = 0
+        var i: Int32 = 0
+        for (ln in lines) {
+            if (this.taCaret >= ln.start) { idx = i }
+            i++
+        }
+        return idx
+    }
+
+    private func taEnsureVisible(): Unit {
+        let lines = this.taLines(this.taWrapWidth())
+        let cl = this.taLineOf(lines)
+        let rows: Int32 = if (this.taRows > 0) { this.taRows } else { Int32(1) }
+        if (cl < this.taScroll) { this.taScroll = cl }
+        if (cl > this.taScroll + rows - 1) { this.taScroll = cl - rows + 1 }
+        if (this.taScroll < 0) { this.taScroll = 0 }
+    }
+
+    private func taSnapshot(): Unit {
+        let copy = ArrayList<String>()
+        for (ch in this.taChars) { copy.add(ch) }
+        this.taUndo.add(EditState(copy, this.taCaret, this.taAnchor))
+        if (this.taUndo.size > 100) { this.taUndo.remove(at: 0) }
+        this.taRedo.clear()
+    }
+
+    private func taApplyState(st: EditState): Unit {
+        let copy = ArrayList<String>()
+        for (ch in st.chars) { copy.add(ch) }
+        this.taChars = copy
+        this.taCaret = st.caret
+        this.taAnchor = st.anchor
+        this.taEnsureVisible()
+        this.requestRedraw()
+    }
+
+    private func taUndoStep(): Unit {
+        if (this.taUndo.isEmpty()) { println("[undo] empty"); return }
+        let copy = ArrayList<String>()
+        for (ch in this.taChars) { copy.add(ch) }
+        this.taRedo.add(EditState(copy, this.taCaret, this.taAnchor))
+        let st = this.taUndo.remove(at: this.taUndo.size - 1)
+        this.taApplyState(st)
+        println("[undo] len=${this.taChars.size} caret=${this.taCaret}")
+    }
+
+    private func taRedoStep(): Unit {
+        if (this.taRedo.isEmpty()) { println("[redo] empty"); return }
+        let copy = ArrayList<String>()
+        for (ch in this.taChars) { copy.add(ch) }
+        this.taUndo.add(EditState(copy, this.taCaret, this.taAnchor))
+        let st = this.taRedo.remove(at: this.taRedo.size - 1)
+        this.taApplyState(st)
+        println("[redo] len=${this.taChars.size} caret=${this.taCaret}")
+    }
+
+    private func taSelRange(): (Int32, Int32) {
+        let a = if (this.taAnchor < this.taCaret) { this.taAnchor } else { this.taCaret }
+        let b = if (this.taAnchor < this.taCaret) { this.taCaret } else { this.taAnchor }
+        return (a, b)
+    }
+
+    private func taDeleteRange(a: Int32, b: Int32): Unit {
+        var i = Int32(this.taChars.size) - 1
+        while (i >= b) {
+            this.taChars.remove(at: Int64(i))
+            i--
+        }
+        i = b - 1
+        while (i >= a) {
+            this.taChars.remove(at: Int64(i))
+            i--
+        }
+    }
+
+    private func taInsertText(text: String): Unit {
+        let (a, b) = this.taSelRange()
+        if (a != b) { this.taDeleteRange(a, b) }
+        this.taCaret = a
+        var at = this.taCaret
+        if (at < 0) { at = 0 }
+        if (at > Int32(this.taChars.size)) { at = Int32(this.taChars.size) }
+        var ins: Int32 = 0
+        for (r in text.runes()) {
+            this.taChars.add(String(r), at: Int64(at + ins))
+            ins++
+        }
+        this.taCaret = at + ins
+        this.taAnchor = this.taCaret
+        this.taEnsureVisible()
+    }
+
+    private func taDeleteBackward(): Unit {
+        let (a, b) = this.taSelRange()
+        if (a != b) {
+            this.taDeleteRange(a, b)
+            this.taCaret = a
+            this.taAnchor = a
+        } else if (this.taCaret > 0) {
+            this.taChars.remove(at: Int64(this.taCaret - 1))
+            this.taCaret = this.taCaret - 1
+            this.taAnchor = this.taCaret
+        }
+        this.taEnsureVisible()
+    }
+
+    private func taSubstring(from: Int32, to: Int32): String {
+        var s = ""
+        var i: Int32 = 0
+        for (ch in this.taChars) {
+            if (i >= from && i < to) { s = s + ch }
+            i++
+        }
+        return s
+    }
+
+    private func taSelectedText(): String {
+        let (a, b) = this.taSelRange()
+        return this.taSubstring(a, b)
+    }
+
+    private func taCopy(): Unit {
+        let s = this.taSelectedText()
+        if (s.size == 0) {
+            println("[clipboard] copy empty")
+            return
+        }
+        println("[clipboard] copy len=${s.size} st=${setClipboardText(s)}")
+    }
+
+    private func taCut(): Unit {
+        if (this.taSelectedText().size == 0) {
+            println("[clipboard] copy empty")
+            return
+        }
+        this.taSnapshot()
+        this.taCopy()
+        let (a, b) = this.taSelRange()
+        this.taDeleteRange(a, b)
+        this.taCaret = a
+        this.taAnchor = a
+        this.taEnsureVisible()
+        this.requestRedraw()
+    }
+
+    private func taPaste(): Unit {
+        let s = clipboardText()
+        if (s.size == 0) {
+            println("[clipboard] paste empty")
+            return
+        }
+        this.taSnapshot()
+        this.taInsertText(s)
+        println("[clipboard] paste len=${s.size} now=${this.taChars.size} caret=${this.taCaret}")
+        this.requestRedraw()
+    }
+
+    private func taMoveLine(dir: Int32, wider: Bool): Unit {
+        let lines = this.taLines(this.taWrapWidth())
+        let cl = this.taLineOf(lines)
+        var target = cl + dir
+        if (target < 0) { target = 0 }
+        if (target >= Int32(lines.size)) { target = Int32(lines.size) - 1 }
+        let curLn = lines[Int64(cl)]
+        let col = this.taCaret - curLn.start
+        let tgt = lines[Int64(target)]
+        let len = Int32(tgt.text.size)
+        this.taCaret = tgt.start + (if (col > len) { len } else { col })
+        if (!wider) { this.taAnchor = this.taCaret }
+        this.taEnsureVisible()
+        this.requestRedraw()
+    }
+
+    private func taMoveChar(delta: Int32, wider: Bool): Unit {
+        this.taCaret = this.taCaret + delta
+        if (this.taCaret < 0) { this.taCaret = 0 }
+        if (this.taCaret > Int32(this.taChars.size)) { this.taCaret = Int32(this.taChars.size) }
+        if (!wider) { this.taAnchor = this.taCaret }
+        this.taEnsureVisible()
+        this.requestRedraw()
+    }
+
+    private func taLineEdge(toEnd: Bool, wider: Bool): Unit {
+        let lines = this.taLines(this.taWrapWidth())
+        let cl = this.taLineOf(lines)
+        let ln = lines[Int64(cl)]
+        this.taCaret = if (toEnd) { ln.start + Int32(ln.text.size) } else { ln.start }
+        if (!wider) { this.taAnchor = this.taCaret }
+        this.taEnsureVisible()
+        this.requestRedraw()
+    }
+
+    private func taSetCaretAt(nodeX: Int32, nodeY: Int32, x: Float32, y: Float32): Unit {
+        let lines = this.taLines(this.taWrapWidth())
+        let lineH = textHeight(16.0)
+        let rel = Float64(y - Float32(nodeY) - 8.0)
+        var li: Int32 = if (rel <= 0.0) { 0 } else { Int32(rel / lineH) }
+        if (li >= Int32(lines.size)) { li = Int32(lines.size) - 1 }
+        li = li + this.taScroll
+        if (li >= Int32(lines.size)) { li = Int32(lines.size) - 1 }
+        if (li < 0) { li = 0 }
+        let ln = lines[Int64(li)]
+        let local = Float64(x - Float32(nodeX) - 8.0)
+        var best: Int32 = ln.start
+        var bestD: Float64 = 1.0e18
+        let cnt = Int32(ln.text.size)
+        let cwChar = if (cnt > 0) { ln.width / Float64(cnt) } else { 0.0 }
+        var i: Int32 = 0
+        while (i < cnt) {
+            let w = cwChar * Float64(i)
+            let d = if (w < local) { local - w } else { w - local }
+            if (d < bestD) {
+                bestD = d
+                best = ln.start + i
+            }
+            i++
+        }
+        this.taCaret = best
+        this.taAnchor = best
+        this.taEnsureVisible()
+        this.requestRedraw()
+    }
+
+    /* 多行区键盘焦点：focusIdx 指向的节点是 kind==7 */
+    private func focusIsTextArea(): Bool {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) {
+                if (k == this.focusIdx) { return n.kind == 7 }
+                k++
+            }
+        }
+        return false
+    }
+
+    /* ---- 多行区公开 API（供示例与 --textarea-test 使用）---- */
+
+    public func setTextAreaText(text: String): Unit {
+        let chars = ArrayList<String>()
+        for (r in text.runes()) { chars.add(String(r)) }
+        this.taChars = chars
+        this.taCaret = Int32(chars.size)
+        this.taAnchor = this.taCaret
+        this.taScroll = 0
+        this.taEnsureVisible()
+        this.requestRedraw()
+    }
+
+    public func textAreaText(): String {
+        return this.taText()
+    }
+
+    public func textAreaLineCount(): Int32 {
+        return Int32(this.taLines(this.taWrapWidth()).size)
+    }
+
+    public func textAreaVisibleRange(): (Int32, Int32, Int32) {
+        let total = Int32(this.taLines(this.taWrapWidth()).size)
+        let rows: Int32 = if (this.taRows > 0) { this.taRows } else { Int32(1) }
+        let first = this.taScroll
+        var last = first + rows
+        if (last > total) { last = total }
+        return (first, last, total)
+    }
+
+    public func textAreaCaret(): Int32 {
+        return this.taCaret
+    }
+
+    /* 在光标处插入文本（示例的工具栏 / 测试脚本都用它，不需要伪造键盘事件） */
+    public func insertTextArea(text: String): Unit {
+        this.taSnapshot()
+        this.taInsertText(text)
+        this.requestRedraw()
+    }
+
+    public func undoTextArea(): Unit {
+        this.taUndoStep()
+    }
+
+    public func setTextAreaRows(rows: Int32): Unit {
+        this.taRows = if (rows < 1) { 1 } else { rows }
+        this.taEnsureVisible()
+    }
+
     private func hitTest(x: Float32, y: Float32): Int32 {
         var w: Int32 = 0
         var s: Float32 = 1.0
@@ -1154,7 +1556,7 @@ public class App {
         }
         var i: Int32 = 0
         for (n in nodes) {
-            if ((n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
+            if ((n.kind == 1 || n.kind == 3 || n.kind == 4 || n.kind == 5 || n.kind == 6 || n.kind == 7) && Float64(xd) >= Float64(n.x) && Float64(xd) <= Float64(n.x + n.width) &&
                 Float64(yd) >= Float64(n.y) && Float64(yd) <= Float64(n.y + n.height)) {
                 return i
             }
@@ -1401,6 +1803,76 @@ public class App {
                         let thumbH = Int32(Float64(bh6 - 4) * Float64(n.rows) / Float64(total))
                         let thumbY = fy + 2 + Int32(Float64(bh6 - 4 - thumbH) * Float64(first) / Float64(maxScroll))
                         fb.fillRect(trackX, thumbY, trackW, thumbH, UInt32(0xFF5B8DB8))
+                    }
+                case 7 =>
+                    /* 多行编辑区：只画 [scroll, scroll+rows) 的可见行 */
+                    let bw7 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let bh7 = Int32(Float64(n.height) * Float64(s) + 0.5)
+                    let pad7 = 8.0
+                    let lineH7 = textHeight(16.0)
+                    let tx7 = fx + Int32(pad7 * Float64(s))
+                    let ty7 = fy + Int32(pad7 * Float64(s))
+                    fb.fillRect(fx, fy, bw7, bh7, UInt32(0xFF151A24))
+                    fb.fillRect(fx, fy, bw7, Int32(2.0 * Float64(s)), UInt32(0xFF3A4556))
+                    fb.fillRect(fx, fy + bh7 - Int32(2.0 * Float64(s)), bw7, Int32(2.0 * Float64(s)), UInt32(0xFF3A4556))
+                    let wrapRaw7 = Float64(n.width) - pad7 * 2.0 - 6.0
+                    let wrap7 = if (wrapRaw7 > 80.0) { wrapRaw7 } else { 458.0 }
+                    let lines7 = this.taLines(wrap7)
+                    let rows7: Int32 = if (this.taRows > 0) { this.taRows } else { Int32(1) }
+                    let maxS7: Int32 = if (Int32(lines7.size) > rows7) { Int32(lines7.size) - rows7 } else { Int32(0) }
+                    if (this.taScroll > maxS7) { this.taScroll = maxS7 }
+                    if (this.taScroll < 0) { this.taScroll = 0 }
+                    let first7 = this.taScroll
+                    let last7 = first7 + rows7
+                    let focused7 = this.focusIsTextArea()
+                    if (focused7) {
+                        let (sa7, sb7) = this.taSelRange()
+                        if (sa7 != sb7) {
+                            var li: Int32 = 0
+                            for (ln in lines7) {
+                                let ls = ln.start
+                                let le = ln.start + Int32(ln.text.size)
+                                let x1 = if (sa7 > ls) { sa7 } else { ls }
+                                let x2 = if (sb7 < le) { sb7 } else { le }
+                                if (x1 < x2 && li >= first7 && li < last7) {
+                                    let w1 = textWidth(this.taSubstring(ln.start, x1), 16.0)
+                                    let w2 = textWidth(this.taSubstring(ln.start, x2), 16.0)
+                                    let ly7 = ty7 + Int32((Float64(li - first7) * lineH7) * Float64(s))
+                                    fb.fillRect(tx7 + Int32(w1 * Float64(s)), ly7, Int32((w2 - w1) * Float64(s) + 0.5), Int32(lineH7 * Float64(s)), UInt32(0xFF4A90D9))
+                                }
+                                li++
+                            }
+                        }
+                    }
+                    if (lines7.size == 1 && lines7[0].text.size == 0 && n.label.size > 0) {
+                        fb.text(tx7, ty7, px, n.label, UInt32(0xFF6B7A92))
+                    }
+                    var li7: Int32 = 0
+                    for (ln in lines7) {
+                        if (ln.text.size > 0 && li7 >= first7 && li7 < last7) {
+                            let ly7 = ty7 + Int32((Float64(li7 - first7) * lineH7) * Float64(s))
+                            fb.text(tx7, ly7, px, ln.text, UInt32(0xFFDCE6F2))
+                        }
+                        li7++
+                    }
+                    if (focused7 && this.caretOn) {
+                        let cl7 = this.taLineOf(lines7)
+                        if (cl7 >= first7 && cl7 < last7) {
+                            let ln7 = lines7[Int64(cl7)]
+                            let col7 = this.taCaret - ln7.start
+                            let prefix7 = this.taSubstring(ln7.start, ln7.start + col7)
+                            let cx7 = tx7 + Int32(textWidth(prefix7, 16.0) * Float64(s))
+                            let cy7 = ty7 + Int32((Float64(cl7 - first7) * lineH7) * Float64(s))
+                            fb.fillRect(cx7, cy7, Int32(2.0 * Float64(s)), Int32(lineH7 * Float64(s)), UInt32(0xFFDCE6F2))
+                        }
+                    }
+                    if (Int32(lines7.size) > rows7) {
+                        let trkW = Int32(4.0 * Float64(s))
+                        let trkX = fx + bw7 - trkW - Int32(2.0 * Float64(s))
+                        fb.fillRect(trkX, fy + 2, trkW, bh7 - 4, UInt32(0xFF232A38))
+                        let thumbH = Int32(Float64(bh7 - 4) * Float64(rows7) / Float64(lines7.size))
+                        let thumbY = fy + 2 + Int32(Float64(bh7 - 4 - thumbH) * Float64(first7) / Float64(maxS7))
+                        fb.fillRect(trkX, thumbY, trkW, thumbH, UInt32(0xFF5B8DB8))
                     }
                 case _ => ()
             }
