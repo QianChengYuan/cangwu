@@ -114,7 +114,7 @@ main(args: Array<String>): Int64 {
             pass = pass && snap.contains("kind=8 name=滚动区域 value=偏移 0 / 上限")
             pass = pass && snap.contains("kind=1 name=按钮 A")
             println("[a11y-test] lines=${snap.split('\n').size - 1}")
-            if (!ok) {
+            if (!ok.load()) {
                 println("[a11y-test] snapshot dump:")
                 for (ln in snap.split('\n')) {
                     if (ln.size > 0) { println("  " + ln) }

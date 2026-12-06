@@ -42,18 +42,19 @@ jobs:
         run: |
           mkdir -p native/cffi
           CFLAGS="-O2 -fPIC -Wall -Wextra -I native/include -I native/src/render -I native/src/x11 -I native/src/text"
-          CFLAGS="$CFLAGS $(pkg-config --cflags x11 freetype2)"
+          CFLAGS="$CFLAGS $(pkg-config --cflags x11 freetype2 xi xrandr dbus-1) -I native/src/a11y -DCW_HAVE_ATSPI"
           gcc $CFLAGS -c native/src/x11/cw_x11.c               -o native/cffi/cw_x11.o
           gcc $CFLAGS -c native/src/render/cw_render_cpu_x11.c -o native/cffi/cw_render_cpu_x11.o
           gcc $CFLAGS -c native/src/text/cw_text_ft.c          -o native/cffi/cw_text_ft.o
-          ar rcs native/cffi/libcw.a native/cffi/cw_x11.o native/cffi/cw_render_cpu_x11.o native/cffi/cw_text_ft.o
+          gcc $CFLAGS -c native/src/a11y/cw_atspi.c            -o native/cffi/cw_atspi.o
+          ar rcs native/cffi/libcw.a native/cffi/cw_x11.o native/cffi/cw_render_cpu_x11.o native/cffi/cw_text_ft.o native/cffi/cw_atspi.o
           ar t native/cffi/libcw.a
 
       - name: 编译 ABI 自检
         run: |
           gcc -O2 -Wall -I native/include \
             -o native/cffi/frame_test_x11 native/src/test/frame_test_x11.c \
-            -L native/cffi -lcw -lX11 -lfreetype -lpthread -lm
+            -L native/cffi -lcw -lX11 -lfreetype -lXi -lXrandr -ldbus-1 -lpthread -lm
 
       - name: 运行 ABI 自检（Xvfb）
         run: |
