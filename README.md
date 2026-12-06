@@ -60,12 +60,14 @@ cangwu = { path = "<本仓库>" }
 | `examples/editor_demo` | 多行编辑区 `TextArea`（折行 + 可见行滚动 + 光标闪烁 + 撤销/剪贴板）|
 | `examples/scroll_demo` | 通用滚动容器 `ScrollView`（按视口裁剪 + 滚动条 + 滚轮/偏移 API）|
 | `examples/hello_counter` | 最小可运行入口（库化验证） |
+| `examples/table_demo` | 表格组件示例 |
 
 ```bash
 cd examples/counter && cjpm build && ./target/release/bin/main
 cd examples/list_demo && cjpm build && ./target/release/bin/main
 cd examples/editor_demo && cjpm build && ./target/release/bin/main
 cd examples/scroll_demo && cjpm build && ./target/release/bin/main
+cd examples/table_demo && cjpm build && ./target/release/bin/main
 ```
 
 ## 输入法与文本输入
@@ -159,6 +161,7 @@ app.setScrollOffset(120)    // 自动夹到 [0, scrollMax()]
   写在 `LayoutNode.clipY0/clipY1` 上，渲染与 `hitTest` 共用同一份判定。
 - 滚轮在视口内一次滚 40 DIP（`|delta| ≥ 3` 时 80），右侧 4 DIP 滚动条按内容比例显示。
 - 状态由调用方持有（`app.scrollOffset()` 作为 `scroll` 参数传入），框架不隐藏滚动位置，便于做联动与持久化。
+- 右侧滚动条**可拖动**（按住滑块上下拖；点轨道跳转），滚轮与键盘同样有效；条高按 内容高/视口高 比例计算，最小 18 DIP。
 - 边界：一个窗口一个滚动容器；不支持嵌套滚动、惯性滚动与横向滚动。
 
 ### 表格与下拉框

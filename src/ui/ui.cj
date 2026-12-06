@@ -120,6 +120,10 @@ public class App {
     private var pressedX: Float32 = -1.0
     private var pressedY: Float32 = -1.0
     private var pressedIdx: Int32 = -1
+    /* 滚动条拖动（v1.58）：kind 6/7/8/9 的右侧竖条可按住拖动，点轨道按比例跳转 */
+    private var barDragging: Bool = false
+    private var barKind: Int32 = 0
+    private var barGrab: Int32 = 0
     private var focusIdx: Int32 = -1   /* 键盘焦点：Tab 在按钮间循环，Enter 触发 */
 
     /* 虚拟化列表（演示用数据）；只有 [listScroll, listScroll+listRows) 参与绘制 */
@@ -216,12 +220,114 @@ public class App {
         ])
     }
 
+    /* 滚动条几何（DIP 绝对坐标）：(maxOffset, trackTop, trackH, thumbH, thumbTop)，
+     * maxOffset<=0 表示当前不可滚动（不画拖动热区）。 */
+    private func barGeometry(n: LayoutNode): (Int32, Int32, Int32, Int32, Int32) {
+        var total: Int32 = 0
+        var view: Int32 = 0
+        var off: Int32 = 0
+        match (n.kind) {
+            case 9 =>
+                total = Int32(this.tableData.size) + 1     /* 含表头行 */
+                view = this.tableVisible + 1
+                off = this.tableScroll
+            case 6 =>
+                total = Int32(this.listItems.size)
+                view = this.listRows
+                off = this.listScroll
+            case 7 =>
+                total = Int32(this.taLines(this.taWrapWidth()).size)
+                view = if (this.taRows > 0) { this.taRows } else { 1 }
+                off = this.taScroll
+            case 8 =>
+                total = Int32(n.sel)
+                view = n.height
+                off = this.scrollY
+            case _ => return (0, 0, 0, 0, 0)
+        }
+        if (total <= view || view <= 0) {
+            return (0, 0, 0, 0, 0)
+        }
+        let trackTop = n.y + 2
+        let trackH = n.height - 4
+        if (trackH <= 0) {
+            return (0, 0, 0, 0, 0)
+        }
+        var thumbH = trackH * view / total
+        if (thumbH < 18) { thumbH = 18 }
+        if (thumbH > trackH) { thumbH = trackH }
+        let travel = trackH - thumbH
+        let maxOff = total - view
+        let thumbTop = trackTop + (if (travel > 0) { travel * off / maxOff } else { 0 })
+        return (maxOff, trackTop, trackH, thumbH, thumbTop)
+    }
+
+    /* 指针是否落在右侧滚动条热区（10 DIP 宽） */
+    private func barAt(n: LayoutNode, x: Float32, y: Float32): Bool {
+        if (n.kind != 6 && n.kind != 7 && n.kind != 8 && n.kind != 9) {
+            return false
+        }
+        let hit = x >= Float32(n.x + n.width - 10) && x <= Float32(n.x + n.width) &&
+            y >= Float32(n.y) && y <= Float32(n.y + n.height)
+        if (getVariable("CW_DEBUG_BAR") == Some("1")) {
+            println("[bar-debug] kind=${n.kind} rect=${n.x},${n.y} ${n.width}x${n.height} point=${x},${y} hit=${hit}")
+        }
+        return hit
+    }
+
+    /* 按指针 y 反算偏移并应用（拖动中持续调用） */
+    private func applyBar(kind: Int32, y: Int32): Unit {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
+        for (n in nodes) {
+            if (n.kind == kind) {
+                let (maxOff, trackTop, trackH, thumbH, _) = this.barGeometry(n)
+                let travel = trackH - thumbH
+                if (maxOff <= 0 || travel <= 0) {
+                    return
+                }
+                var top = y - this.barGrab
+                if (top < trackTop) { top = trackTop }
+                if (top > trackTop + travel) { top = trackTop + travel }
+                var v = (top - trackTop) * maxOff / travel
+                if (v < 0) { v = 0 }
+                if (v > maxOff) { v = maxOff }
+                match (kind) {
+                    case 9 =>
+                        if (this.tableScroll != v) {
+                            this.tableScroll = v
+                            println("[bar] table first=${v} of ${maxOff}")
+                            this.requestRedraw()
+                        }
+                    case 6 =>
+                        if (this.listScroll != v) {
+                            this.listScroll = v
+                            println("[bar] list first=${v} of ${maxOff}")
+                            this.requestRedraw()
+                        }
+                    case 7 =>
+                        if (this.taScroll != v) {
+                            this.taScroll = v
+                            println("[bar] textarea line=${v} of ${maxOff}")
+                            this.requestRedraw()
+                        }
+                    case 8 =>
+                        this.setScrollOffset(v)
+                    case _ => ()
+                }
+                return
+            }
+        }
+    }
+
     private func updateSliderDrag(x: Float32, y: Float32): Unit {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
         if (w <= 0) { return }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         if (Int64(this.pressedIdx) >= nodes.size) { return }
         let node = nodes[Int64(this.pressedIdx)]
         if (node.kind != 5) { return }
@@ -282,9 +388,25 @@ public class App {
                     let nodes = ArrayList<LayoutNode>()
                     this.sizeLock.lock()
                     let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-                    layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+                    layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
                     if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6 || nodes[Int64(this.pressedIdx)].kind == 7 || nodes[Int64(this.pressedIdx)].kind == 9 || nodes[Int64(this.pressedIdx)].kind == 10)) {
                         let node = nodes[Int64(this.pressedIdx)]
+                        /* 滚动条优先：落在右侧竖条上就开始拖动，不触发选中/聚焦 */
+                        if (this.barAt(node, x, y)) {
+                            let (maxOff, _, _, thumbH, thumbTop) = this.barGeometry(node)
+                            if (maxOff > 0) {
+                                if (y >= Float32(thumbTop) && y <= Float32(thumbTop + thumbH)) {
+                                    this.barGrab = Int32(y) - thumbTop
+                                } else {
+                                    this.barGrab = thumbH / 2
+                                    this.applyBar(node.kind, Int32(y))
+                                }
+                                this.barDragging = true
+                                this.barKind = node.kind
+                                this.pressedIdx = -1
+                                return
+                            }
+                        }
                         this.focusIdx = this.focusableIndex(nodes, this.pressedIdx)
                         println("[focus] control #${this.focusIdx} kind=${node.kind}")
                         if (node.kind == 6) {
@@ -316,11 +438,20 @@ public class App {
             case PointerButtonUp =>
                 let idx = this.hitTest(e.fx, e.fy)
                 println("[pointer] up at (${e.fx}, ${e.fy}) hit=${idx}")
+                if (this.barDragging) {
+                    this.barDragging = false
+                    this.pressedIdx = -1
+                    return
+                }
                 if (idx >= 0 && idx == this.pressedIdx) {
                     this.dispatchClick(idx)
                 }
                 this.pressedIdx = -1
             case PointerMove =>
+                if (this.barDragging) {
+                    this.applyBar(this.barKind, Int32(e.fy))
+                    return
+                }
                 if (this.pressedIdx >= 0) {
                     this.updateSliderDrag(e.fx, e.fy)
                 } else if (e.flags != 0) {
@@ -348,7 +479,7 @@ public class App {
                         let nodes2 = ArrayList<LayoutNode>()
                         this.sizeLock.lock()
                         let (w2, s2) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-                        layoutTree(this.view(), 24, 24, Float64(w2) / Float64(s2), nodes2)
+                        layoutTreeWithScroll(this.view(), 24, 24, Float64(w2) / Float64(s2), nodes2, this.scrollProvider())
                         if (widx >= 0 && Int64(widx) < nodes2.size && nodes2[Int64(widx)].kind == 9) {
                             /* 表格滚轮：改首行，选中行不动 */
                             let n9 = Int32(this.tableData.size)
@@ -925,7 +1056,7 @@ public class App {
         this.sizeLock.lock()
         let (w2, s2) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
         let logicalW = if (s2 > 0.0) { Float64(w2) / Float64(s2) } else { Float64(w2) }
-        layoutTree(this.view(), 24, 24, logicalW, nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, logicalW, nodes, this.scrollProvider())
         for (n in nodes) {
             if (n.kind == 3) {
                 return (Float32(n.x), Float32(n.y), Float32(n.width), Float32(n.height))
@@ -1044,7 +1175,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var k: Int32 = 0
         for (n in nodes) {
             if (this.isFocusableKind(n.kind)) {
@@ -1098,7 +1229,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var k: Int32 = 0
         for (n in nodes) {
             if (this.isFocusableKind(n.kind)) {
@@ -1130,7 +1261,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var k: Int32 = 0
         for (n in nodes) {
             if (this.isFocusableKind(n.kind)) {
@@ -1237,7 +1368,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var i: Int32 = 0
         var k: Int32 = 0
         for (n in nodes) {
@@ -1255,7 +1386,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var c: Int32 = 0
         var i: Int32 = 0
         for (n in nodes) {
@@ -1277,7 +1408,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var idx: Int32 = 0
         var i: Int32 = 0
         for (n in nodes) {
@@ -1430,7 +1561,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         for (n in nodes) {
             if (n.kind == 7) {
                 let ww = Float64(n.width) - 22.0
@@ -1708,7 +1839,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         for (n in nodes) {
             if (n.kind == 7) {
                 return this.taCaretAt(n.x, n.y, dipX, dipY)
@@ -1725,7 +1856,7 @@ public class App {
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
         if (w <= 0) { return -1 }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var i: Int32 = 0
         for (n in nodes) {
             if (n.kind == 8 && Float64(x) >= Float64(n.x) && Float64(x) <= Float64(n.x + n.width) &&
@@ -1743,7 +1874,7 @@ public class App {
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
         if (w <= 0) { return (0, 0) }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         for (n in nodes) {
             if (n.kind == 8) { return (n.sel, n.height) }
         }
@@ -1786,7 +1917,7 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
         let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         var k: Int32 = 0
         for (n in nodes) {
             if (this.isFocusableKind(n.kind)) {
@@ -1944,7 +2075,7 @@ public class App {
         if (cached) {
             for (n0 in this.layoutCache) { nodes.add(n0) }
         } else {
-            layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+            layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
             this.sizeLock.lock()
             this.layoutCache = nodes
             this.layoutW = w
@@ -2049,7 +2180,7 @@ public class App {
             this.sizeLock.unlock()
         }
         let nodes = ArrayList<LayoutNode>()
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         if (idx >= 0 && Int64(idx) < nodes.size) {
             let node = nodes[Int64(idx)]
             if (node.kind == 5) {
@@ -2105,9 +2236,21 @@ public class App {
         let nodes = ArrayList<LayoutNode>()
         let w = if (this.renderW > 0) { Float64(this.renderW) } else { 800.0 }
         let s = if (this.renderScale > 0.0) { Float64(this.renderScale) } else { 1.0 }
-        layoutTree(this.view(), 24, 24, w / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, w / Float64(s), nodes, this.scrollProvider())
         this.publishA11yFrom(nodes)
         return this.accessibilitySnapshot()
+    }
+
+    /* 把 App 持有的滚动状态注入布局：拖动滚动条只改状态，元素树的 scroll 参数可能仍是旧值 */
+    private func scrollProvider(): (Int32, Int32) -> Int32 {
+        return { k: Int32, st: Int32 =>
+            match (k) {
+                case 6 => this.listScroll
+                case 8 => this.scrollY
+                case 9 => this.tableScroll
+                case _ => st
+            }
+        }
     }
 
     /* 渲染：背景渐变 + 元素树（文本/按钮）；只允许渲染线程调用 */
@@ -2129,7 +2272,7 @@ public class App {
         fb.fillRect(0, h - 8, w, 8, UInt32(0xFF2B4C6F))
 
         let nodes = ArrayList<LayoutNode>()
-        layoutTree(this.view(), 24, 24, Float64(w) / Float64(s), nodes)
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         this.publishA11yFrom(nodes)
         var i: Int32 = 0
         for (n in nodes) {

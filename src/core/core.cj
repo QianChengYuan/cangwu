@@ -341,6 +341,15 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
 
 /* 递归布局：把整棵树拍平成节点数组（绘制与命中都用它） */
 public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: ArrayList<LayoutNode>): Unit {
+    layoutTreeWithScroll(el, x, y, availW, out, { k: Int32, s: Int32 => s })
+}
+
+/*
+ * 同上，但滚动位置由调用方提供：App 持有滚动状态（拖动滚动条不经过元素树重建
+ * 的参数），布局时用这里的回调覆盖元素自带的 scroll，避免「拖动只改了状态、
+ * 画面仍按旧 scroll 布局」。
+ */
+public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float64, out: ArrayList<LayoutNode>, scrollOf: (Int32, Int32) -> Int32): Unit {
     match (el) {
         case Text(s) =>
             let w = textWidth(s, 16.0)
@@ -404,7 +413,7 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             n.kind = 6
             n.items = items
             n.sel = sel
-            n.scroll = scroll
+            n.scroll = scrollOf(6, scroll)
             n.rows = rows
             n.onSelect = Some(onSelect)
             out.add(n)
@@ -419,7 +428,7 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             n.headers = headers
             n.tableRows = rows
             n.sel = sel
-            n.scroll = scroll
+            n.scroll = scrollOf(9, scroll)
             n.rows = visibleRows
             n.onSelect = Some(onSelect)
             out.add(n)
@@ -453,14 +462,15 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             n.width = Int32(cw + 6.0 + 0.5)
             n.height = Int32(Float64(height) + 0.5)
             n.kind = 8
+            n.scroll = scrollOf(8, scroll)
             out.add(n)
             let startIdx = out.size
-            var cy = y - scroll
+            var cy = y - n.scroll
             var firstS = true
             for (c in children) {
                 if (!firstS) { cy = cy + 16 }
                 firstS = false
-                layoutTree(c, x, cy, availW, out)
+                layoutTreeWithScroll(c, x, cy, availW, out, scrollOf)
                 let (_, ch) = measure(c, availW)
                 cy = cy + Int32(ch + 0.5)
             }
@@ -496,14 +506,14 @@ public func layoutTree(el: Element, x: Int32, y: Int32, availW: Float64, out: Ar
             for (c in children) {
                 if (!first) { cy = cy + 16 }
                 first = false
-                layoutTree(c, x, cy, availW, out)
+                layoutTreeWithScroll(c, x, cy, availW, out, scrollOf)
                 let (_, ch) = measure(c, availW)
                 cy = cy + Int32(ch + 0.5)
             }
         case Row(children) =>
             var cx = x
             for (c in children) {
-                layoutTree(c, cx, y, availW, out)
+                layoutTreeWithScroll(c, cx, y, availW, out, scrollOf)
                 let (cw, _) = measure(c, availW)
                 cx = cx + Int32(cw + 0.5) + 12
             }

@@ -4,7 +4,7 @@
  * 验证「X 事件 → ABI 事件队列 → 仓颉回调 → 重绘」整条链路。
  *
  * 构建：gcc -O2 -o tmp_linux/xsend native/src/test/x11_input.c -lX11
- * 用法：./xsend [wm_class] [demo|esc|ctrlq|resize|keys|wheel|close]
+ * 用法：./xsend [wm_class] [demo|esc|ctrlq|resize|keys|wheel|bar|close]
  *   demo   点击「点我 +1」→ 点击输入框 → 键入 ab（默认）
  *   esc    发送 Escape（清焦点）
  *   ctrlq  发送 Ctrl+Q（纯键盘关闭，无窗口管理器时用）
@@ -195,6 +195,52 @@ int main(int argc, char** argv)
         usleep(150000);
         send_key(d, w, XK_End);
         printf("keys sent\n");
+    } else if (strcmp(mode, "bar") == 0) {
+        /* 按住右侧滚动条向下拖：验证滚动条可交互（表格/列表/滚动容器共用同一套热区） */
+        Window child = 0;
+        int rx = 0, ry = 0;
+        XTranslateCoordinates(d, w, DefaultRootWindow(d), 578, 100, &rx, &ry, &child);
+        XEvent e;
+        memset(&e, 0, sizeof(e));
+        e.xbutton.display = d;
+        e.xbutton.window = w;
+        e.xbutton.root = DefaultRootWindow(d);
+        e.xbutton.button = Button1;
+        e.xbutton.same_screen = True;
+        e.xbutton.x = 578;
+        e.xbutton.y = 100;
+        e.xbutton.x_root = rx;
+        e.xbutton.y_root = ry;
+        e.xbutton.type = ButtonPress;
+        XSendEvent(d, w, False, ButtonPressMask, &e);
+        XFlush(d);
+        usleep(80 * 1000);
+        int yy;
+        for (yy = 130; yy <= 320; yy += 30) {
+            XEvent m;
+            memset(&m, 0, sizeof(m));
+            m.xmotion.type = MotionNotify;
+            m.xmotion.display = d;
+            m.xmotion.window = w;
+            m.xmotion.root = DefaultRootWindow(d);
+            m.xmotion.same_screen = True;
+            m.xmotion.x = 578;
+            m.xmotion.y = yy;
+            m.xmotion.x_root = rx;
+            m.xmotion.y_root = ry + (yy - 100);
+            m.xmotion.state = Button1Mask;
+            XSendEvent(d, w, False, PointerMotionMask, &m);
+            XFlush(d);
+            usleep(40 * 1000);
+        }
+        e.xbutton.type = ButtonRelease;
+        e.xbutton.y = 320;
+        XSendEvent(d, w, False, ButtonReleaseMask, &e);
+        XFlush(d);
+        usleep(120 * 1000);
+        printf("scrollbar drag sent\n");
+        XCloseDisplay(d);
+        return 0;
     } else if (strcmp(mode, "wheel") == 0) {
         /* 滚轮：向下 3 格（Button5）再向上 1 格（Button4），指向窗口中心 */
         Window child = 0;
