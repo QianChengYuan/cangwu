@@ -166,6 +166,27 @@ app.setScrollOffset(120)    // 自动夹到 [0, scrollMax()]
 
 ### 控件状态与文本输入增强
 
+### 主题与布局内边距
+
+绘制颜色收敛到 `Theme`（`cangwu.ui` 包），默认值与早先的硬编码一致，不设置时画面不变：
+
+```cangjie
+let t = app.currentTheme().copy()   // 深拷贝，避免直接改到在用实例
+t.accent = 0xFF33AA88               // 强调色
+app.setTheme(t)                     // 返回旧主题，便于临时切换后恢复
+```
+
+`Theme` 覆盖窗口渐变（`bgTop`/`bgBottom`）、装饰条、文字（`text`/`textStrong`/`muted`/`subtle`）、按钮（`buttonBg`/`buttonTop`/`buttonText`）、容器（`panelBg`/`listBg`/`popupBg`/`trackBg`/`border`）、输入（`fieldBg`/`checkBg`/`checkBorder`）、选中与焦点（`selection`/`highlight`/`focusRing`）、禁用三色（`disabledBg`/`disabledTop`/`disabledText`）与滑块旋钮 `knob`。
+
+容器支持内边距与子项间距：
+
+```cangjie
+column([text("标题"), text("正文")], gap: 8.0, padding: 12.0)
+row([text("左"), text("右")], gap: 6.0, padding: 4.0)
+```
+
+边界：`padding` 只作用于 `column`/`row` 的直接内容框；渐变按通道线性插值（与原公式最多 1/255 的取整差异）；`Theme` 只作用于 CPU 后端的绘制，Skia 后端暂未接入。
+
 ### 范围滑块与只读输入框
 
 ```cangjie

@@ -79,17 +79,17 @@ extend App {
         let w = Int32(Float64(this.selPopupW) * Float64(s) + 0.5)
         let rowH = Int32(24.0 * Float64(s) + 0.5)
         let h = rowH * Int32(this.selectOptions.size)
-        fb.fillRect(x, y, w, h, UInt32(0xFF10151F))
-        fb.fillRect(x, y, w, Int32(1.0 * Float64(s)), UInt32(0xFF3A4556))
+        fb.fillRect(x, y, w, h, this.theme.popupBg)
+        fb.fillRect(x, y, w, Int32(1.0 * Float64(s)), this.theme.border)
         var i: Int32 = 0
         for (o in this.selectOptions) {
             let ry = y + i * rowH
             if (i == this.selectSel) {
-                fb.fillRect(x + 1, ry, w - 2, rowH, UInt32(0xFF2B5A8C))
+                fb.fillRect(x + 1, ry, w - 2, rowH, this.theme.selection)
             }
             let ty = ry + (rowH - Int32(textHeight(16.0) * Float64(s) + 0.5)) / 2
             let fit = this.fitText(o, 16.0, Float64(this.selPopupW) - 20.0)
-            fb.text(x + Int32(10.0 * Float64(s)), ty, Int32(16.0 * Float64(s) + 0.5), fit, UInt32(0xFFDCE6F2))
+            fb.text(x + Int32(10.0 * Float64(s)), ty, Int32(16.0 * Float64(s) + 0.5), fit, this.theme.textStrong)
             i++
         }
     }

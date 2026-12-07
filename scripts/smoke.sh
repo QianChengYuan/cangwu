@@ -200,6 +200,16 @@ if ! grep -q "\[widget\] ok=true" "$WIDGET_LOG"; then
 fi
 echo "[smoke] 控件 API 通过（maxLength / 文本 getter / 程序化滚动）"
 
+# ---- 布局：padding / gap（纯几何，不依赖窗口） ----
+LAYOUT_LOG="$OUT/layout.log"
+if timeout 30 "$BIN" --layout-test >"$LAYOUT_LOG" 2>&1; then
+    echo "[smoke] 布局通过（padding 内缩 / gap 间隔 / measure 含内边距）"
+else
+    echo "[smoke] 布局自检失败："
+    tail -20 "$LAYOUT_LOG"
+    exit 1
+fi
+
 # ---- 无障碍快照：名称/值/状态分开暴露（counter 示例的 --a11y-test）----
 A11Y_LOG="$OUT/a11y.log"
 if ! timeout 40 "$BIN" --a11y-test >"$A11Y_LOG" 2>&1; then

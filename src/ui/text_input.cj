@@ -54,8 +54,8 @@ extend App {
     private func firstTextInputSpec(el: Element): Option<(String, Int32, Bool, Bool)> {
         match (el) {
             case TextInput(_, ph, ml, pwd, ro) => return Some((ph, ml, pwd, ro))
-            case Column(children) => return this.firstTextInputIn(children)
-            case Row(children) => return this.firstTextInputIn(children)
+            case Column(children, _, _) => return this.firstTextInputIn(children)
+            case Row(children, _, _) => return this.firstTextInputIn(children)
             case ScrollView(children, _, _) => return this.firstTextInputIn(children)
             case _ => return None
         }

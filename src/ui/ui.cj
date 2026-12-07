@@ -64,6 +64,8 @@ public class App {
     internal var counter: Int64 = 0
     internal var checked: Bool = false
     internal var ratio: Float64 = 0.35
+    /* 主题：默认值与原先硬编码颜色一致，设置后重绘生效 */
+    internal var theme: Theme = Theme()
     internal var layoutCache = ArrayList<LayoutNode>()
     internal var layoutW: Int32 = -1
     internal var layoutS: Float32 = -1.0

@@ -141,8 +141,8 @@ public struct KeyEvent {
  * 这是 §4.1「用 ADT + 模式匹配建模组件树」的最小落地。
  */
 public enum Element {
-    | Column(Array<Element>)
-    | Row(Array<Element>)
+    | Column(Array<Element>, Float64, Float64)
+    | Row(Array<Element>, Float64, Float64)
     | Text(String)
     | TextInput(String, String, Int32, Bool, Bool)  /* value / placeholder / maxLength(0=不限) / password / readOnly */
     | Button(String, () -> Unit, Bool)  /* label / onClick / enabled */
@@ -163,12 +163,14 @@ public enum Element {
     | ScrollView(Array<Element>, Float32, Int32)
 }
 
-public func column(children: Array<Element>): Element {
-    return Element.Column(children)
+public func column(children: Array<Element>, gap!: Float64 = 16.0,
+                   padding!: Float64 = 0.0): Element {
+    return Element.Column(children, gap, padding)
 }
 
-public func row(children: Array<Element>): Element {
-    return Element.Row(children)
+public func row(children: Array<Element>, gap!: Float64 = 12.0,
+                padding!: Float64 = 0.0): Element {
+    return Element.Row(children, gap, padding)
 }
 
 public func text(s: String): Element {
@@ -337,27 +339,32 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
             }
             /* 右侧留 6 DIP 给滚动条 */
             return (cw + 6.0, Float64(height))
-        case Column(children) =>
+        case Column(children, gap, pad) =>
             var w: Float64 = 0.0
             var h: Float64 = 0.0
             var first = true
+            let innerW = if (availW > pad + pad) { availW - pad - pad } else { 0.0 }
             for (c in children) {
-                let (cw, ch) = measure(c, availW)
+                let (cw, ch) = measure(c, innerW)
                 if (cw > w) { w = cw }
                 h = h + ch
-                if (!first) { h = h + 16.0 }
+                if (!first) { h = h + gap }
                 first = false
             }
-            return (w, h)
-        case Row(children) =>
+            return (w + pad + pad, h + pad + pad)
+        case Row(children, gap, pad) =>
             var w: Float64 = 0.0
             var h: Float64 = 0.0
+            var i = 0
+            let innerW = if (availW > pad + pad) { availW - pad - pad } else { 0.0 }
             for (c in children) {
-                let (cw, ch) = measure(c, availW)
-                w = w + cw + 12.0
+                let (cw, ch) = measure(c, innerW)
+                if (i > 0) { w = w + gap }
+                w = w + cw
                 if (ch > h) { h = ch }
+                i = i + 1
             }
-            return (w, h)
+            return (w + pad + pad, h + pad + pad)
     }
 }
 
@@ -544,22 +551,27 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.height = Int32(Float64(h) + 0.5)
             n.kind = 2
             out.add(n)
-        case Column(children) =>
-            var cy = y
+        case Column(children, gap, pad) =>
+            var cy = y + Int32(pad + 0.5)
             var first = true
+            let innerW = if (availW > pad + pad) { availW - pad - pad } else { 0.0 }
             for (c in children) {
-                if (!first) { cy = cy + 16 }
+                if (!first) { cy = cy + Int32(gap + 0.5) }
                 first = false
-                layoutTreeWithScroll(c, x, cy, availW, out, scrollOf)
-                let (_, ch) = measure(c, availW)
+                layoutTreeWithScroll(c, x + Int32(pad + 0.5), cy, innerW, out, scrollOf)
+                let (_, ch) = measure(c, innerW)
                 cy = cy + Int32(ch + 0.5)
             }
-        case Row(children) =>
-            var cx = x
+        case Row(children, gap, pad) =>
+            var cx = x + Int32(pad + 0.5)
+            let innerW = if (availW > pad + pad) { availW - pad - pad } else { 0.0 }
+            var first = true
             for (c in children) {
-                layoutTreeWithScroll(c, cx, y, availW, out, scrollOf)
-                let (cw, _) = measure(c, availW)
-                cx = cx + Int32(cw + 0.5) + 12
+                if (!first) { cx = cx + Int32(gap + 0.5) }
+                first = false
+                layoutTreeWithScroll(c, cx, y + Int32(pad + 0.5), innerW, out, scrollOf)
+                let (cw, _) = measure(c, innerW)
+                cx = cx + Int32(cw + 0.5)
             }
     }
 }

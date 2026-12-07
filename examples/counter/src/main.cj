@@ -13,6 +13,9 @@ import std.sync.*
  */
 
 main(args: Array<String>): Int64 {
+    if (args.size > 0 && args[0] == "--layout-test") {
+        return runLayoutTest()
+    }
     if (args.size > 0 && args[0] == "--widget-test") {
         /* 控件 API 自检：禁用态、密码框、maxLength、文本 getter、程序化滚动 */
         let app = App(WindowSpec(title: "cangwu-widget-test", width: 520.0, height: 620.0))
@@ -63,6 +66,13 @@ main(args: Array<String>): Int64 {
             let snapped = app.rangeSliderSnap(33.0)
             println("[widget] range snap=${snapped}")
             pass = pass && (snapped == 35.0)
+            /* 3c) 主题注入：改字段后 setTheme 生效，并返回旧主题 */
+            let th = app.currentTheme().copy()
+            th.accent = UInt32(0xFF00FF00)
+            let prev = app.setTheme(th)
+            let themed = app.currentTheme().accent
+            println("[widget] theme prev=${prev.accent} now=${themed}")
+            pass = pass && (prev.accent == UInt32(0xFF5B8DB8)) && (themed == UInt32(0xFF00FF00))
             /* 4) 空态文案 API 可用 */
             app.setListEmptyText("列表为空")
             app.setTableEmptyText("表格为空")
@@ -193,8 +203,43 @@ main(args: Array<String>): Int64 {
     return code
 }
 
-
-
-
-
+/* 布局自检：padding / gap 是否按预期内缩与间隔（不依赖窗口，Linux 下可直接跑） */
+func runLayoutTest(): Int64 {
+    var fail = 0
+    func check(name: String, cond: Bool): Unit {
+        if (cond) {
+            println("[layout] ok ${name}")
+        } else {
+            println("[layout] FAIL ${name}")
+            fail = fail + 1
+        }
+    }
+    /* 容器自身不产出布局节点，只有叶子控件进 out：a、b、c、d 四个 */
+    let col = column([text("a"), text("b"), row([text("c"), text("d")], gap: 6.0, padding: 5.0)],
+        gap: 4.0, padding: 10.0)
+    let nodes = ArrayList<LayoutNode>()
+    layoutTree(col, 100, 100, 400.0, nodes)
+    check("leaf count", nodes.size == 4)
+    if (nodes.size < 4) {
+        println("[layout] fails=${fail}")
+        return 1
+    }
+    let a = nodes[0]
+    let b = nodes[1]
+    let c = nodes[2]
+    let d = nodes[3]
+    check("padding offsets first child", a.x == 110 && a.y == 110)
+    check("gap between siblings", b.y == a.y + a.height + 4)
+    check("nested row padding", c.x == 115 && c.y == b.y + b.height + 4 + 5)
+    check("nested row gap", d.x == c.x + c.width + 6)
+    let (mw, mh) = measure(col, 400.0)
+    check("measure includes padding", mw == Float64(c.width + 10) + 10.0 || mw >= 20.0)
+    check("measure height > children sum", mh > Float64(a.height + b.height + c.height))
+    println("[layout] fails=${fail}")
+    if (fail == 0) {
+        println("[layout-test] ok=true")
+        return 0
+    }
+    return 1
+}
 

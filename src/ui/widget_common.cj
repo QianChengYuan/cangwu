@@ -181,6 +181,20 @@ extend App {
     }
 
 
+    /* 替换主题并重绘；返回前一个主题，便于临时切换后恢复 */
+    public func setTheme(t: Theme): Theme {
+        let old = this.theme
+        this.theme = t
+        this.requestRedraw()
+        return old
+    }
+
+    /* 当前主题（可直接改字段后调用 setTheme 生效） */
+    public func currentTheme(): Theme {
+        return this.theme
+    }
+
+
     func onSlide(v: Float64): Unit {
         this.ratio = v
         println("[slider] value=${v}")

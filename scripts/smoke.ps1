@@ -132,7 +132,8 @@ public static class SmokeWin {
             $w = [Math]::Min($before.Width, $after.Width)
             $h = [Math]::Min($before.Height, $after.Height)
             $upperSame = $true
-            for ($yy = 0; $yy -lt [Math]::Min([int](256 * $scale), $h); $yy += 4) {
+            # 只比较标题/计数区（y < 100 DIP）：再往下是输入框与按钮，焦点环随拖动会合法变化
+            for ($yy = 0; $yy -lt [Math]::Min([int](100 * $scale), $h); $yy += 4) {
                 for ($xx = 0; $xx -lt $w; $xx += 9) {
                     if ((Pixel $before $xx $yy) -ne (Pixel $after $xx $yy)) { $upperSame = $false; break }
                 }
