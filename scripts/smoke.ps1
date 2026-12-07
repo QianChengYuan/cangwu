@@ -247,6 +247,20 @@ if (-not (Test-Path $exePath)) {
     & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1')
     if (-not (Test-Path $exePath)) { throw 'build.ps1 未产出 examples\counter\target\release\bin\main.exe' }
 }
+
+# ---- 仓颉单元测试（src\tests，纯逻辑、不建窗口） ----
+$unitLog = Join-Path $root 'tmp_linux\win_unit.log'
+New-Item -ItemType Directory -Force (Split-Path $unitLog) | Out-Null
+Push-Location $root
+$unitOut = & cjpm test 2>&1 | Out-String
+$unitCode = $LASTEXITCODE
+Pop-Location
+Set-Content -Path $unitLog -Value $unitOut -Encoding UTF8
+$unitPlain = $unitOut -replace "`e\[[0-9;]*m", ''
+Assert "unit tests passed" ($unitCode -eq 0 -and $unitPlain -match 'FAILED: 0')
+$unitCount = [regex]::Matches($unitPlain, 'PASSED: (\d+)')
+if ($unitCount.Count -gt 0) { "  info unit cases = $($unitCount[$unitCount.Count - 1].Groups[1].Value)" }
+
 $mt = & $exePath --measure-test 2>&1 | Out-String
 $mh = [regex]::Match($mt, 'Hello 16px -> w=(\d+)')
 $mc = [regex]::Match($mt, '问候 16px -> w=(\d+)')

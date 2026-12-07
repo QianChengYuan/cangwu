@@ -76,16 +76,17 @@ public class Theme {
     }
 }
 
-/* 取渐变：t ∈ [0,1]，按通道线性插值 */
+/* 取渐变：t 先夹到 [0,1]（越界调用按端点处理，避免通道值回绕），再按通道线性插值 */
 public func lerpColor(a: UInt32, b: UInt32, t: Float64): UInt32 {
+    let tt: Float64 = if (t < 0.0) { 0.0 } else if (t > 1.0) { 1.0 } else { t }
     let ar = Int64((a >> 16) & 0xFF)
     let ag = Int64((a >> 8) & 0xFF)
     let ab = Int64(a & 0xFF)
     let br = Int64((b >> 16) & 0xFF)
     let bg = Int64((b >> 8) & 0xFF)
     let bb = Int64(b & 0xFF)
-    let r = ar + Int64((Float64(br - ar) * t) + 0.5)
-    let g = ag + Int64((Float64(bg - ag) * t) + 0.5)
-    let bl = ab + Int64((Float64(bb - ab) * t) + 0.5)
+    let r = ar + Int64((Float64(br - ar) * tt) + 0.5)
+    let g = ag + Int64((Float64(bg - ag) * tt) + 0.5)
+    let bl = ab + Int64((Float64(bb - ab) * tt) + 0.5)
     return UInt32(0xFF000000) | (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(bl)
 }

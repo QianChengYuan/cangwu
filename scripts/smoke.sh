@@ -61,6 +61,21 @@ gcc -O2 -o "$OUT/xsend" native/src/test/x11_input.c -lX11
 gcc -O2 -Wall -I native/include -o "$OUT/frame_test" native/src/test/frame_test_x11.c \
   -L native/cffi -lcw -lX11 -lfreetype -lXi -lXrandr -ldbus-1 -lpthread -lm
 
+# ---- 第 0 层：仓颉单元测试（src/tests，纯逻辑、不需要显示环境） ----
+UNIT_LOG="$OUT/unit.log"
+if ! ( cd "$ROOT" && cjpm test >"$UNIT_LOG" 2>&1 ); then
+  echo "[smoke] 单元测试失败：" >&2
+  tail -40 "$UNIT_LOG" >&2
+  exit 1
+fi
+UNIT_PASSED=$(sed -e 's/\x1b\[[0-9;]*m//g' "$UNIT_LOG" | grep -o 'PASSED: [0-9]*' | tail -1)
+if ! sed -e 's/\x1b\[[0-9;]*m//g' "$UNIT_LOG" | grep -q 'FAILED: 0'; then
+  echo "[smoke] 单元测试存在失败用例：" >&2
+  tail -40 "$UNIT_LOG" >&2
+  exit 1
+fi
+echo "[smoke] 单元测试通过（${UNIT_PASSED}）"
+
 # ---- 第一层：C 级 ABI 自检 ----
 ABI_LOG="$OUT/frame_test.log"
 if ! timeout 40 "$OUT/frame_test" >"$ABI_LOG" 2>&1; then

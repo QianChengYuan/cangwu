@@ -315,6 +315,23 @@ DLL 缺失时框架自动回退 CPU 后端 / 无无障碍（Linux 侧 UIA 符号
 
 Linux 冒烟脚本会把截图与日志写到 `tmp_linux/`（已 gitignore），失败时打印应用日志。
 
+## 单元测试
+
+`src/tests/` 下有纯逻辑单元测试（不建窗口、不需要显示环境），用仓颉自带测试框架跑：
+
+```bash
+cjpm test
+```
+
+| 文件 | 覆盖 |
+|---|---|
+| `src/tests/theme_test.cj` | `lerpColor` 端点与越界夹取、中点逐通道平均、`Theme` 默认色值、`Theme.copy()` 独立性 |
+| `src/tests/layout_test.cj` | `column`/`row` 的 padding 内缩、gap 间隔、嵌套容器、`measure` 含内边距、空容器测高 |
+| `src/tests/scroll_test.cj` | `layoutTreeWithScroll` 的 `scrollOf` 注入、子项随偏移上移、裁剪矩形、内容高度（`sel`） |
+
+子项统一用 `spacer(h)`（`measure` 返回 `(0, h)`），因此测试不会触发字体度量，Windows 上也不需要窗口系统。
+`scripts/smoke.sh` 与 `scripts/smoke.ps1` 都把它作为第 0 层，`cjpm test` 失败即整体失败。
+
 ## 持续集成
 
 `.github/workflows/ci.yml` 分四层，前两层不需要仓颉 SDK：
