@@ -77,6 +77,8 @@ main(args: Array<String>): Int64 {
     app.setTableVisibleRows(11)
     app.setSelectOptions(["名称升序", "名称降序", "数量多到少"])
     let sortOptions = ["名称升序", "名称降序", "数量多到少"]
+    /* lambda 不能捕获可变局部变量：用一个不可变引用装载可变字段 */
+    let qty = Quantity()
     app.setView(Some({
         => column([
             text("表格：表头固定，数据行按滚动位置虚拟化（共 500 行）"),
@@ -93,8 +95,18 @@ main(args: Array<String>): Int64 {
                 })
             ]),
             spacer(8.0),
+            row([
+                rangeSlider("数量", qty.value, 0.0, 100.0, 5.0, { v => qty.value = v; println("[demo] 数量=${v}") }),
+                text("  按 step=5 吸附")
+            ]),
+            spacer(4.0),
             text("当前：第 ${app.tableSelection()} 行 / ${app.tableRowCount()} 行")
         ])
     }))
     return app.run()
+}
+
+/* 演示用状态容器：字段可变，引用不可变，屏幕上只在视图重建时读取 */
+class Quantity {
+    public var value: Float64 = 30.0
 }

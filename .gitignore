@@ -29,3 +29,6 @@ tmp_app_test/
 tmp_app_test2/
 # 打包验证临时目录
 tmp_pkg_check*/
+
+# DSH 工作目录
+.dsh/
