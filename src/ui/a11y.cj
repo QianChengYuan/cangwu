@@ -40,6 +40,10 @@ extend App {
                 case 5 =>
                     let pct = Int32(ratioNow * 100.0 + 0.5)
                     out.add(CwA11yNode(5, n.x, n.y, n.width, n.height, n.label, "${pct}%", focusBit))
+                case 11 =>
+                    let span11 = n.maxValue - n.minValue
+                    let pct11: Int32 = if (span11 <= 0.0) { 0 } else { Int32(clamp01((n.value - n.minValue) / span11) * 100.0 + 0.5) }
+                    out.add(CwA11yNode(11, n.x, n.y, n.width, n.height, n.label, "${pct11}%", focusBit))
                 case 6 =>
                     /* 列表对无障碍只暴露「N 项、当前选中第 M 项」，行内容由虚拟化滚动决定，不逐行展开 */
                     let selTxt = if (n.sel >= 0) { "，选中第 ${n.sel + 1} 项" } else { "" }

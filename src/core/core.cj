@@ -144,11 +144,13 @@ public enum Element {
     | Column(Array<Element>)
     | Row(Array<Element>)
     | Text(String)
-    | TextInput(String, String, Int32, Bool)  /* value / placeholder / maxLength(0=不限) / password */
+    | TextInput(String, String, Int32, Bool, Bool)  /* value / placeholder / maxLength(0=不限) / password / readOnly */
     | Button(String, () -> Unit, Bool)  /* label / onClick / enabled */
     | Spacer(Float32)
     | Checkbox(String, Bool, (Bool) -> Unit, Bool)
     | Slider(String, Float64, (Float64) -> Unit)
+    /* 带范围的滑块：值 / 最小值 / 最大值 / 步长；拖动与方向键都按步长吸附 */
+    | RangeSlider(String, Float64, Float64, Float64, Float64, (Float64) -> Unit, Bool)
     /* 虚拟化列表：只绘制可见行；sel = 当前选中行，scroll = 首行下标，rows = 可见行数 */
     | ListView(Array<String>, Int32, Int32, Int32, (Int32) -> Unit)
     /* 表格：表头 + 行数据；也按行虚拟化，只画可见行 */
@@ -177,8 +179,8 @@ public func button(label: String, onClick: () -> Unit, enabled!: Bool = true): E
     return Element.Button(label, onClick, enabled)
 }
 
-public func textInput(value: String, placeholder!: String = "", maxLength!: Int32 = 0, password!: Bool = false): Element {
-    return Element.TextInput(value, placeholder, maxLength, password)
+public func textInput(value: String, placeholder!: String = "", maxLength!: Int32 = 0, password!: Bool = false, readOnly!: Bool = false): Element {
+    return Element.TextInput(value, placeholder, maxLength, password, readOnly)
 }
 
 public func spacer(h: Float32): Element {
@@ -191,6 +193,11 @@ public func checkbox(label: String, checked: Bool, onChange: (Bool) -> Unit, ena
 
 public func slider(label: String, ratio: Float64, onChange: (Float64) -> Unit): Element {
     return Element.Slider(label, ratio, onChange)
+}
+
+/* 带范围的滑块：value 会被夹到 [min, max] 并按 step 吸附 */
+public func rangeSlider(label: String, value: Float64, min: Float64, max: Float64, step: Float64, onChange: (Float64) -> Unit, enabled!: Bool = true): Element {
+    return Element.RangeSlider(label, value, min, max, step, onChange, enabled)
 }
 
 /* 虚拟化列表：items 全量保存，但布局/绘制只处理 [scroll, scroll+rows) 区间 */
@@ -233,6 +240,13 @@ public class LayoutNode {
     public var expanded: Bool = false
     /* 禁用态（按钮/复选框/下拉框）：变灰且不响应点击 */
     public var enabled: Bool = true
+    public var readOnly: Bool = false
+    /* RangeSlider 用：当前值 / 最小 / 最大 / 步长 */
+    public var value: Float64 = 0.0
+    public var minValue: Float64 = 0.0
+    public var maxValue: Float64 = 1.0
+    public var step: Float64 = 0.0
+    public var onRange: Option<(Float64) -> Unit> = None
     /* 输入框：占位提示、最大字符数（0=不限）、密码掩码 */
     public var placeholder: String = ""
     public var maxLength: Int32 = 0
@@ -287,13 +301,15 @@ public func measure(el: Element, availW: Float64): (Float64, Float64) {
             let w = textWidth(label, 16.0) + 48.0
             let h = textHeight(16.0) + 20.0
             return (if (w > availW) { availW } else { w }, h)
-        case TextInput(_, _, _, _) =>
+        case TextInput(_, _, _, _, _) =>
             let w = if (280.0 > availW) { availW } else { 280.0 }
             return (w, textHeight(16.0) * 3.0 + 12.0)
         case Spacer(h) => return (0.0, Float64(h))
         case Checkbox(label, _, _, _) => let th = textHeight(16.0)
             return (32.0 + textWidth(label, 16.0), if (th > 20.0) { th } else { 20.0 })
         case Slider(label, _, _) =>
+            return (240.0 + textWidth(label, 16.0), 36.0)
+        case RangeSlider(label, _, _, _, _, _, _) =>
             return (240.0 + textWidth(label, 16.0), 36.0)
         case ListView(_, _, _, rows, _) =>
             let w = if (360.0 > availW) { availW } else { 360.0 }
@@ -368,7 +384,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.label = s
             n.kind = 0
             out.add(n)
-        case TextInput(value, ph, maxLen, pwd) =>
+        case TextInput(value, ph, maxLen, pwd, ro) =>
             let th = textHeight(16.0)
             let n = LayoutNode()
             n.x = x
@@ -380,6 +396,7 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.placeholder = ph
             n.maxLength = maxLen
             n.password = pwd
+            n.readOnly = ro
             out.add(n)
         case Button(label, onClick, en) =>
             let w = textWidth(label, 16.0) + 48.0
@@ -402,6 +419,21 @@ public func layoutTreeWithScroll(el: Element, x: Int32, y: Int32, availW: Float6
             n.height = 36
             n.label = label
             n.kind = 5
+            out.add(n)
+        case RangeSlider(label, val, mn, mx, st, onCh, en) =>
+            let n = LayoutNode()
+            n.x = x
+            n.y = y
+            n.width = 240
+            n.height = 36
+            n.label = label
+            n.kind = 11
+            n.value = val
+            n.minValue = mn
+            n.maxValue = mx
+            n.step = st
+            n.enabled = en
+            n.onRange = Some(onCh)
             out.add(n)
         case Checkbox(label, _, onChange, en) =>
             let n = LayoutNode()

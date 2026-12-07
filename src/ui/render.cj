@@ -333,6 +333,22 @@ extend App {
                     let knob = Int32(12.0 * Float64(s))
                     fb.fillRect(fx + filled - knob / 2, cy5 - knob / 2, knob, knob, UInt32(0xFFDCE6F2))
                     fb.text(fx + bw5 + Int32(8.0 * Float64(s)), cy5 - Int32(8.0 * Float64(s)), px, n.label, UInt32(0xFFDCE6F2))
+                case 11 =>
+                    /* 范围滑块：轨道 + 已填充段 + 旋钮 + 右侧标签；禁用时整体变灰 */
+                    let bw11 = Int32(Float64(n.width) * Float64(s) + 0.5)
+                    let cy11 = fy + Int32(Float64(n.height) * 0.5 * Float64(s))
+                    let trackH11 = Int32(4.0 * Float64(s))
+                    let span11 = n.maxValue - n.minValue
+                    let ratio11: Float64 = if (span11 <= 0.0) { 0.0 } else { clamp01((n.value - n.minValue) / span11) }
+                    let trackColor: UInt32 = if (n.enabled) { 0xFF3A4556 } else { 0xFF2A3648 }
+                    let fillColor: UInt32 = if (n.enabled) { 0xFF5B8DB8 } else { 0xFF3C4A5E }
+                    let knobColor: UInt32 = if (n.enabled) { 0xFFDCE6F2 } else { 0xFF7C8798 }
+                    fb.fillRect(fx, cy11 - trackH11 / 2, bw11, trackH11, trackColor)
+                    let filled11 = Int32(Float64(bw11) * ratio11 + 0.5)
+                    fb.fillRect(fx, cy11 - trackH11 / 2, filled11, trackH11, fillColor)
+                    let knob11 = Int32(12.0 * Float64(s))
+                    fb.fillRect(fx + filled11 - knob11 / 2, cy11 - knob11 / 2, knob11, knob11, knobColor)
+                    fb.text(fx + bw11 + Int32(8.0 * Float64(s)), cy11 - Int32(8.0 * Float64(s)), px, n.label, knobColor)
                 case 6 =>
                     /* 虚拟化列表：只画 [first, first+rows) 这些行，其余行不参与绘制 */
                     let bw6 = Int32(Float64(n.width) * Float64(s) + 0.5)

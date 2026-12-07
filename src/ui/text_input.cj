@@ -51,9 +51,9 @@ extend App {
 
     /* 单行输入框文本：读返回当前内容，写会重置缓冲并把光标放到末尾（供 App API 使用） */
     /* 在元素树里找第一个输入框（不触发布局/文字度量，避免跨线程调用 GDI） */
-    private func firstTextInputSpec(el: Element): Option<(String, Int32, Bool)> {
+    private func firstTextInputSpec(el: Element): Option<(String, Int32, Bool, Bool)> {
         match (el) {
-            case TextInput(_, ph, ml, pwd) => return Some((ph, ml, pwd))
+            case TextInput(_, ph, ml, pwd, ro) => return Some((ph, ml, pwd, ro))
             case Column(children) => return this.firstTextInputIn(children)
             case Row(children) => return this.firstTextInputIn(children)
             case ScrollView(children, _, _) => return this.firstTextInputIn(children)
@@ -61,7 +61,7 @@ extend App {
         }
     }
 
-    private func firstTextInputIn(children: Array<Element>): Option<(String, Int32, Bool)> {
+    private func firstTextInputIn(children: Array<Element>): Option<(String, Int32, Bool, Bool)> {
         for (c in children) {
             match (this.firstTextInputSpec(c)) {
                 case Some(v) => return Some(v)
@@ -74,15 +74,23 @@ extend App {
     /* 首个输入框的 maxLength（0=不限） */
     public func textInputMaxLength(): Int32 {
         match (this.firstTextInputSpec(this.view())) {
-            case Some((_, ml, _)) => return ml
+            case Some((_, ml, _, _)) => return ml
             case None => return 0
+        }
+    }
+
+    /* 首个输入框是否只读 */
+    public func textInputIsReadOnly(): Bool {
+        match (this.firstTextInputSpec(this.view())) {
+            case Some((_, _, _, ro)) => return ro
+            case None => return false
         }
     }
 
     /* 首个输入框是否为密码框 */
     public func textInputIsPassword(): Bool {
         match (this.firstTextInputSpec(this.view())) {
-            case Some((_, _, pwd)) => return pwd
+            case Some((_, _, pwd, _)) => return pwd
             case None => return false
         }
     }

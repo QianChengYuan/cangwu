@@ -166,6 +166,20 @@ app.setScrollOffset(120)    // 自动夹到 [0, scrollMax()]
 
 ### 控件状态与文本输入增强
 
+### 范围滑块与只读输入框
+
+```cangjie
+var qty = 30.0
+column([
+    rangeSlider("数量", qty, min: 0.0, max: 100.0, step: 5.0, { v => qty = v }),
+    textInput("只读内容", readOnly: true)
+])
+```
+
+- `rangeSlider(label, value, min, max, step, onChange, enabled!)`：值域滑块。拖动、点击轨道、方向键（←/→）都会按 `step` 吸附并夹到 `[min, max]`；禁用态整体变灰；无障碍值以百分比暴露。
+- 自检与取值：`app.rangeSliderValue()`、`app.rangeSliderStep()`、`app.rangeSliderSnap(v)`。
+- `textInput(..., readOnly: true)`：只读输入框仍可聚焦、选择与复制（`Ctrl+C`），但屏蔽输入、退格、`Ctrl+X/V/Z/Y` 与换行；`app.textInputIsReadOnly()` 可查询。
+
 ```cangjie
 button("禁用按钮", { => ... }, enabled: false)          // 禁用态变灰、点击无效
 checkbox("禁用勾选", false, { b => ... }, enabled: false)

@@ -29,7 +29,7 @@ extend App {
                     this.sizeLock.lock()
                     let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
                     layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
-                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6 || nodes[Int64(this.pressedIdx)].kind == 7 || nodes[Int64(this.pressedIdx)].kind == 9 || nodes[Int64(this.pressedIdx)].kind == 10)) {
+                    if (Int64(this.pressedIdx) < nodes.size && (nodes[Int64(this.pressedIdx)].kind == 3 || nodes[Int64(this.pressedIdx)].kind == 4 || nodes[Int64(this.pressedIdx)].kind == 5 || nodes[Int64(this.pressedIdx)].kind == 6 || nodes[Int64(this.pressedIdx)].kind == 7 || nodes[Int64(this.pressedIdx)].kind == 9 || nodes[Int64(this.pressedIdx)].kind == 10 || nodes[Int64(this.pressedIdx)].kind == 11)) {
                         let node = nodes[Int64(this.pressedIdx)]
                         /* 滚动条优先：落在右侧竖条上就开始拖动，不触发选中/聚焦 */
                         if (this.barAt(node, x, y)) {
@@ -183,12 +183,14 @@ extend App {
                     println("[textarea] len=${this.taChars.size} caret=${this.taCaret}")
                     this.requestRedraw()
                 } else if (this.focusIsInput()) {
-                    if (e.a == 8) {
-                        this.snapshot()
-                        this.deleteBackward()
-                    } else if (e.a >= 32) {
-                        this.snapshot()
-                        this.insertText(this.codepointToString(e.a))
+                    if (!this.focusedInputReadOnly()) {
+                        if (e.a == 8) {
+                            this.snapshot()
+                            this.deleteBackward()
+                        } else if (e.a >= 32) {
+                            this.snapshot()
+                            this.insertText(this.codepointToString(e.a))
+                        }
                     }
                     this.preedit.clear()
                     println("[input] len=${this.typed.size} caret=${this.caret} text=${this.typedText()}")
@@ -287,6 +289,12 @@ extend App {
                 if (v < 0.0) { v = 0.0 }
                 if (v > 1.0) { v = 1.0 }
                 this.onSlide(v)
+                this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
+            } else if (node.kind == 11) {
+                /* 范围滑块：点击轨道直接跳到对应值（按步长吸附） */
+                let wt: Float64 = if (node.width <= 0) { 1.0 } else { Float64(node.width) }
+                let ratio: Float64 = clamp01((Float64(this.pressedX) - Float64(node.x) - 6.0) / (wt - 12.0))
+                this.applyRangeSlider(node, ratio)
                 this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
             } else if (node.kind == 6) {
                 /* 列表：点中哪一行就选中哪一行 */

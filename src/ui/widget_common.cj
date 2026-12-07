@@ -7,6 +7,156 @@ import std.collection.concurrent.*
 import std.sync.*
 
 extend App {
+    /** 焦点是否落在滑块上（kind 5 比例滑块 / kind 11 范围滑块）。 */
+    func focusIsSlider(): Bool {
+        return this.focusedKind() == 5 || this.focusedKind() == 11
+    }
+
+    /** 当前焦点节点的 kind（无焦点返回 -1），供各处分支判定复用。 */
+    func focusedKind(): Int32 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return -1 }
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
+        var i: Int32 = 0
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (this.isFocusableKind(n.kind)) {
+                if (k == this.focusIdx) { return n.kind }
+                k++
+            }
+        }
+        return -1
+    }
+
+    /** 当前焦点输入框是否只读。 */
+    func focusedInputReadOnly(): Bool {
+        if (this.focusedKind() != 3) { return false }
+        var ro = false
+        this.sizeLock.lock()
+        let rw = try { this.renderW } finally { this.sizeLock.unlock() }
+        if (rw > 0) {
+            let nodes = ArrayList<LayoutNode>()
+            this.sizeLock.lock()
+            let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+            layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
+            var k: Int32 = 0
+            for (n in nodes) {
+                if (this.isFocusableKind(n.kind)) {
+                    if (k == this.focusIdx && n.kind == 3) { ro = n.readOnly }
+                    k++
+                }
+            }
+        }
+        return ro
+    }
+
+    /** 范围滑块的吸附求值：ratio → 值，按 step 吸附并夹到 [min, max]。 */
+    func rangeValueOf(n: LayoutNode, ratio: Float64): Float64 {
+        let span = n.maxValue - n.minValue
+        if (span <= 0.0) { return n.minValue }
+        var v = n.minValue + clamp01(ratio) * span
+        if (n.step > 0.0) {
+            let raw = (v - n.minValue) / n.step
+            let k = Int64(if (raw >= 0.0) { raw + 0.5 } else { raw - 0.5 })
+            v = n.minValue + Float64(k) * n.step
+        }
+        if (v < n.minValue) { v = n.minValue }
+        if (v > n.maxValue) { v = n.maxValue }
+        return v
+    }
+
+    func clamp01(v: Float64): Float64 {
+        if (v < 0.0) { return 0.0 }
+        if (v > 1.0) { return 1.0 }
+        return v
+    }
+
+    func applyRangeSlider(n: LayoutNode, ratio: Float64): Unit {
+        if (!n.enabled) { return }
+        let v = this.rangeValueOf(n, ratio)
+        match (n.onRange) {
+            case Some(f) => f(v)
+            case None => ()
+        }
+        println("[slider-range] value=${v}")
+    }
+
+    /** 首个范围滑块的当前值（无则 0.0）。 */
+    public func rangeSliderValue(): Float64 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return 0.0 }
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
+        for (n in nodes) {
+            if (n.kind == 11) { return n.value }
+        }
+        return 0.0
+    }
+
+    /** 把任意值按首个范围滑块的 min/max/step 吸附（自检用）。 */
+    public func rangeSliderSnap(v: Float64): Float64 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return v }
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
+        for (n in nodes) {
+            if (n.kind == 11) {
+                let span = n.maxValue - n.minValue
+                if (span <= 0.0) { return n.minValue }
+                return this.rangeValueOf(n, this.clamp01((v - n.minValue) / span))
+            }
+        }
+        return v
+    }
+
+    /** 首个范围滑块的步长（无则 0.0）。 */
+    public func rangeSliderStep(): Float64 {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return 0.0 }
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
+        for (n in nodes) {
+            if (n.kind == 11) { return n.step }
+        }
+        return 0.0
+    }
+
+    /** 键盘方向键调滑块：kind 11 按 step，kind 5 按 0.05。 */
+    func adjustFocusedSlider(dir: Int32): Unit {
+        let nodes = ArrayList<LayoutNode>()
+        this.sizeLock.lock()
+        let (w, s) = try { (this.renderW, this.renderScale) } finally { this.sizeLock.unlock() }
+        if (w <= 0) { return }
+        layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
+        var k: Int32 = 0
+        for (n in nodes) {
+            if (this.isFocusableKind(n.kind)) {
+                if (k == this.focusIdx) {
+                    if (n.kind == 11) {
+                        let step = if (n.step > 0.0) { n.step } else { (n.maxValue - n.minValue) / 20.0 }
+                        let target = n.value + Float64(dir) * step
+                        let span = n.maxValue - n.minValue
+                        let ratio = if (span <= 0.0) { 0.0 } else { (target - n.minValue) / span }
+                        this.applyRangeSlider(n, ratio)
+                        this.requestRedraw()
+                    } else if (n.kind == 5) {
+                        var v = this.ratio + (if (dir > 0) { 0.05 } else { -0.05 })
+                        v = this.clamp01(v)
+                        this.onSlide(v)
+                        this.requestRedraw()
+                    }
+                    return
+                }
+                k++
+            }
+        }
+    }
+
     func updateSliderDrag(x: Float32, y: Float32): Unit {
         let nodes = ArrayList<LayoutNode>()
         this.sizeLock.lock()
@@ -15,6 +165,12 @@ extend App {
         layoutTreeWithScroll(this.view(), 24, 24, Float64(w) / Float64(s), nodes, this.scrollProvider())
         if (Int64(this.pressedIdx) >= nodes.size) { return }
         let node = nodes[Int64(this.pressedIdx)]
+        if (node.kind == 11) {
+            let wt: Float64 = if (node.width <= 0) { 1.0 } else { Float64(node.width) }
+            this.applyRangeSlider(node, (Float64(x) - Float64(node.x) - 6.0) / (wt - 12.0))
+            this.requestRedrawRect(Float32(node.x), Float32(node.y), Float32(node.width), Float32(node.height))
+            return
+        }
         if (node.kind != 5) { return }
         let wt: Float64 = if (node.width <= 0) { 1.0 } else { Float64(node.width) }
         var v: Float64 = (Float64(x) - Float64(node.x) - 6.0) / (wt - 12.0)

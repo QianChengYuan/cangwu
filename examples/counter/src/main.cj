@@ -25,8 +25,9 @@ main(args: Array<String>): Int64 {
         app.setTextInputText("ab")
         app.setView(Some({
             => column([
-                textInput("", placeholder: "请输入", maxLength: 3),
+                textInput("", placeholder: "请输入", maxLength: 3, readOnly: true),
                 textInput("", password: true),
+                rangeSlider("数量", 30.0, 0.0, 100.0, 5.0, { v => println("[widget] range v=${v}") }),
                 button("禁用", { => println("[widget] DISABLED CLICKED") }, enabled: false),
                 checkbox("禁用勾选", false, { _ => println("[widget] DISABLED TOGGLE") }, enabled: false),
                 listView(app.listItemsSnapshot(), 0, app.listVisibleRows(), { i => println("[widget] list i=${i}") }),
@@ -39,8 +40,11 @@ main(args: Array<String>): Int64 {
             /* 1) 布局里带上了 maxLength / password */
             let ml = app.textInputMaxLength()
             let pwd = app.textInputIsPassword()
-            println("[widget] maxLength=${ml} password=${pwd}")
-            pass = pass && (ml == 3) && !pwd
+            let ro = app.textInputIsReadOnly()
+            let rv = app.rangeSliderValue()
+            let rs = app.rangeSliderStep()
+            println("[widget] maxLength=${ml} password=${pwd} readOnly=${ro} range=${rv} step=${rs}")
+            pass = pass && (ml == 3) && !pwd && ro && rv == 30.0 && rs == 5.0
             /* 2) 文本 getter/setter */
             app.setTextInputText("xy")
             let t2 = app.textInputText()
@@ -55,6 +59,10 @@ main(args: Array<String>): Int64 {
             let ti = app.tableScrollIndex()
             println("[widget] table scroll=${ti}")
             pass = pass && (ti == 0)
+            /* 3b) 范围滑块吸附：把值改到 33 应吸附到最近的 5 的倍数（35） */
+            let snapped = app.rangeSliderSnap(33.0)
+            println("[widget] range snap=${snapped}")
+            pass = pass && (snapped == 35.0)
             /* 4) 空态文案 API 可用 */
             app.setListEmptyText("列表为空")
             app.setTableEmptyText("表格为空")

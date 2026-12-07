@@ -45,17 +45,20 @@ extend App {
             }
         }
         if (this.focusIsInput()) {
-            /* 剪贴板与撤销重做：X11 与 Win32 的 VK 值一致（C/X/V/Z/Y/A） */
+            let ro = this.focusedInputReadOnly()
+            /* 剪贴板与撤销重做：X11 与 Win32 的 VK 值一致（C/X/V/Z/Y/A）；只读时只允许复制 */
             if (ctrl && vk == 67) { this.copySelection(); return }
-            if (ctrl && vk == 88) { this.cutSelection(); return }
-            if (ctrl && vk == 86) { this.paste(); return }
-            if (ctrl && vk == 90) { this.undo(); return }
-            if (ctrl && vk == 89) { this.redo(); return }
-            if (vk == 13) {
-                this.snapshot()
-                this.insertText("\n")
-                this.requestRedraw()
-                return
+            if (!ro) {
+                if (ctrl && vk == 88) { this.cutSelection(); return }
+                if (ctrl && vk == 86) { this.paste(); return }
+                if (ctrl && vk == 90) { this.undo(); return }
+                if (ctrl && vk == 89) { this.redo(); return }
+                if (vk == 13) {
+                    this.snapshot()
+                    this.insertText("\n")
+                    this.requestRedraw()
+                    return
+                }
             }
             if (vk == 38) { this.moveCaretLine(-1, shift); return }
             if (vk == 40) { this.moveCaretLine(1, shift); return }
@@ -109,6 +112,12 @@ extend App {
                 return
             }
         }
+        if (this.focusIsSlider()) {
+            if (vk == 37 || vk == 39) {
+                this.adjustFocusedSlider(if (vk == 39) { 1 } else { -1 })
+                return
+            }
+        }
         if (vk == 9) {
             this.focusNext()
         } else if (vk == 13) {
@@ -132,7 +141,7 @@ extend App {
 
 
     func isFocusableKind(k: Int32): Bool {
-        return k == 1 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7 || k == 9 || k == 10
+        return k == 1 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7 || k == 9 || k == 10 || k == 11
     }
 
 
